@@ -1,8 +1,9 @@
-/* Codex Project Bridge v2.0 — 1:1 Claude-Style Projects Workspace for Codex Desktop */
+/* Codex Project Bridge — 1:1 Claude-Style Projects Workspace for Codex Desktop */
 (() => {
   'use strict';
 
-  const VERSION = '2.5.3';
+  const VERSION = '2.6.0';
+  const prefs = window.__cpbPreferences || {};
   const GEN_ID = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   if (typeof window.__codexBridgeCleanup === 'function') {
     try { window.__codexBridgeCleanup(); } catch {}
@@ -37,7 +38,7 @@
         return;
       }
       const id = `cpb_${Date.now()}_${reqSeq++}`;
-      const timer = setTimeout(() => {
+      const timer = timeoutMs && setTimeout(() => {
         pending.delete(id);
         reject(new Error(`RPC timeout: ${action}`));
       }, timeoutMs);
@@ -1366,7 +1367,7 @@
 
   function syncSidebarGeometry() {
     const aside = findSidebarAside();
-    if (!aside) return;
+    if (!aside || (aside === observedAside && sidebarRo)) return;
     const w = Math.round(aside.getBoundingClientRect().width);
     if (w > 60) {
       viewEl.style.setProperty('--cpb-sb-width', `${w}px`);
@@ -1882,12 +1883,13 @@
 
   function syncTurn(turn) {
     const button = turn.querySelector('[data-turn-disclosure-button]');
-    if (button && button.getAttribute('aria-expanded') === 'false' &&
+    if (prefs.expandTurns && button && button.getAttribute('aria-expanded') === 'false' &&
         turn.dataset.turnTranscript !== 'live' && !button.disabled &&
         !expandedButtons.has(button) && !manualTurns.has(turnKey(turn))) {
       expandedButtons.add(button);
       button.click();
     }
+    if (!prefs.hideMemoryFeedback) return;
     const hidden = new Set();
     for (const row of turn.querySelectorAll('[data-transcript-key*="standalone:user-message"]')) {
       const bubble = row.querySelector('[data-user-message-bubble]');
@@ -1912,15 +1914,17 @@
   }
 
   let pendingFrame = 0;
+  let titlesDirty = false;
   const pendingTurns = new Set();
   function scheduleNativeSync(records) {
     let headerChanged = false;
     for (const rec of records) {
       const parent = rec.target.nodeType === 1 ? rec.target : rec.target.parentElement;
+      if (parent?.closest('aside')) titlesDirty = true;
       if (!headerChanged && parent?.closest('header.shell-header-controls')) headerChanged = true;
       if (rec.type === 'characterData' && !parent?.matches(titleSelector) && !parent?.closest('[data-thread-title]')) continue;
       const turn = parent?.closest('[data-turn-transcript]');
-      if (turn) pendingTurns.add(turn);
+      if (turn && (prefs.expandTurns || prefs.hideMemoryFeedback)) pendingTurns.add(turn);
       for (const node of rec.addedNodes) {
         if (node.nodeType !== 1 || turn) continue;
         if (!headerChanged && (node.matches('header.shell-header-controls') ||
@@ -1935,7 +1939,8 @@
     if (pendingFrame) return;
     pendingFrame = requestAnimationFrame(() => {
       pendingFrame = 0;
-      syncThreadTitle();
+      if (titlesDirty || observedThread !== getActiveCodexThreadIdFromRouter()) syncThreadTitle();
+      titlesDirty = false;
       for (const turn of pendingTurns) if (turn.isConnected) syncTurn(turn);
       pendingTurns.clear();
       if (peerData.length) paintPeerTurns();
@@ -1986,6 +1991,7 @@
 
   // Clicking any OTHER sidebar item closes our projects overlay seamlessly
   const onDocClick = (e) => {
+    if (!e.isTrusted && startingChat) return;
     if (!e.isTrusted && e.target.closest?.('[data-sidebar-archive-thread-id] button:not([data-interactive-row-button])')) return;
     const aside = findSidebarAside();
     if (!aside) return;
@@ -1997,7 +2003,7 @@
   onCleanup(() => document.removeEventListener('click', onDocClick, true));
 
   // ------------------------------------------------------------------ Dispatch Message into Native Codex Composer
-  async function attachImagesToNativeComposer(tb, images) {
+  async function attachImagesToNativeComposer(tb, images, stillCurrent) {
     if (!tb || !Array.isArray(images) || !images.length) return 0;
     const dt = new DataTransfer();
     let count = 0;
@@ -2014,7 +2020,7 @@
         }
       } catch {}
     }
-    if (!count) return 0;
+    if (count !== images.length || !stillCurrent()) return 0;
     tb.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
     await new Promise((r) => setTimeout(r, 380));
     return count;
@@ -2074,87 +2080,114 @@
     };
   }
 
-  async function startProjectChat(projectName, text, images = []) {
-    const clean = String(text || '').trim();
-    if (!clean && !images.length) return { ok: false };
-    const aside = findSidebarAside();
-    closeProjectsView();
-    let startedInProject = false;
-    if (projectName && aside) {
-      const directBtn = Array.from(aside.querySelectorAll('button[aria-label]')).find((b) => {
-        const lbl = b.getAttribute('aria-label') || '';
-        return lbl === `在 ${projectName} 中开始新聊天` || lbl === `Start new chat in ${projectName}`;
-      });
-      if (directBtn) {
-        directBtn.click();
-        startedInProject = true;
-        await new Promise((r) => setTimeout(r, 280));
-      }
+  let startingChat = false;
+  function selectedProjectId(tb) {
+    const parent = tb.parentElement;
+    const key = Object.keys(parent).find(k => k.startsWith('__reactFiber$'));
+    // React can leave the previous props on the alternate tree. Reject
+    // disagreement unless the mounted tree can be identified.
+    let fiber = parent[key];
+    let root = fiber;
+    while (root?.return) root = root.return;
+    if (root?.stateNode?.current && root.stateNode.current !== root) fiber = fiber.alternate;
+    let selected = '';
+    for (let i = 0; fiber && i < 120; i++, fiber = fiber.return) {
+      const props = fiber.memoizedProps;
+      if (props?.isHomeLayout === false || props?.isThreadHistoryLoading || props?.isThreadHandoffInProgress) return '';
+      const id = props?.selectedProject?.projectId;
+      if (id && selected && selected !== id) return '';
+      if (id) selected = id;
     }
-    if (!startedInProject) {
-      if (aside) {
-        const newChatBtn = Array.from(aside.querySelectorAll('button')).find((b) => {
-          const t = (b.textContent || '').trim();
-          return t === '新聊天' || t === 'New chat' || t === 'New thread';
-        });
-        if (newChatBtn) newChatBtn.click();
+    return selected;
+  }
+
+  function nativeAttachmentCount(scope) {
+    // A preview and its remove button can describe the same file.
+    const controls = scope.querySelectorAll('[aria-label*="移除附件"],[aria-label*="Remove attachment"],[aria-label*="移除图片"],[aria-label*="Remove image"]');
+    return Math.max(controls.length, scope.querySelectorAll('[data-testid*="attachment-preview"]').length);
+  }
+
+  async function startProjectChat(project, text, images) {
+    if (startingChat) return;
+    startingChat = true;
+    const request = openRequest;
+    const current = () => viewEl.isConnected && state.open && state.level === 'detail' &&
+      request === openRequest && state.activeDir === project.dirPath;
+    const waitFor = async fn => {
+      for (let n = 0; n < 40 && current(); n++) {
+        const result = fn();
+        if (result) return result;
+        await new Promise(resolve => setTimeout(resolve, 50));
       }
-      await new Promise((r) => setTimeout(r, 260));
-      if (projectName) {
-        const pickerBtn = Array.from(document.querySelectorAll('button')).find((b) => {
-          if (viewEl.contains(b) || aside?.contains(b)) return false;
-          const lbl = (b.getAttribute('aria-label') || '').trim();
-          const t = (b.textContent || '').trim();
-          return lbl === '选择项目' || lbl === 'Select project' || t === '选择项目' || t === 'Select project' || t === 'Choose project';
-        });
-        if (pickerBtn) {
-          pickerBtn.click();
-          await new Promise((r) => setTimeout(r, 260));
-          const opt = Array.from(document.querySelectorAll('[role="listbox"] [role="option"], [role="option"], [role="menuitem"]')).find((el) => {
-            if (viewEl.contains(el) || aside?.contains(el)) return false;
-            const t = (el.textContent || '').trim();
-            return t === projectName || t.startsWith(projectName + '\n') || t.includes(projectName);
+      throw new Error('未能确认新聊天和目标项目，未发送');
+    };
+    try {
+      // Breadcrumbs may only carry the folder name. Resolve the native IDs
+      // from this exact directory, never from a partial label.
+      const {projects} = await rpc('listProjects');
+      if (!current()) return;
+      const target = projects.find(p => p.dirPath === project.dirPath);
+      const ids = [target?.codexId, target?.legacyId].filter(Boolean);
+      const aside = findSidebarAside();
+      if (!aside || !ids.length) throw new Error('未找到原生项目，未发送');
+      const available = el => !el.disabled && el.getAttribute('aria-disabled') !== 'true';
+      const label = el => (el.ariaLabel || el.textContent || '').trim();
+      const buttons = [...aside.querySelectorAll('button')].filter(available);
+      const direct = buttons.find(b => ids.includes(b.closest('[data-app-action-sidebar-project-id]')?.dataset.appActionSidebarProjectId)
+        && /^(在 .+ 中(?:开始|开启)新聊天|Start new (?:chat|thread) in .+)$/.test(label(b)));
+      if (!direct && projects.filter(p => p.name === target.name).length !== 1)
+        throw new Error('存在同名项目，请使用原生项目入口');
+      const start = direct || buttons.find(b => /^(新聊天|New chat|New thread)$/.test(label(b)));
+      if (!start) throw new Error('没有可用的新聊天按钮，未发送');
+      const isNew = () => /^\/(?:new(?:-thread)?\/?)?$/.test(findCodexRouter()?.state?.location?.pathname || '');
+      const destination = () => {
+        if (!current() || !isNew()) return;
+        const {tb, cc} = findVisibleNativeComposer();
+        const scope = tb?.closest('form, [data-composer-body]');
+        if (scope && ids.includes(selectedProjectId(tb))) return {tb,cc,scope};
+      };
+      start.click();
+      await waitFor(isNew);
+      if (!direct && !destination()) {
+        const outside = el => !viewEl.contains(el) && !aside.contains(el) && available(el) && el.getClientRects().length;
+        const picker = await waitFor(() => destination() ? true :
+          [...document.querySelectorAll('button')].find(b => outside(b) && /^(选择项目|Select project|Choose project)$/.test(label(b))));
+        if (picker !== true) {
+          picker.click();
+          const option = await waitFor(() => {
+            const rows = [...document.querySelectorAll('[role=option],[role=menuitem]')].filter(outside);
+            const matches = rows.filter(el => ids.includes(el.dataset.projectId) ||
+              (!el.dataset.projectId && label(el) === target.name));
+            return matches.length === 1 && matches[0];
           });
-          if (opt) {
-            opt.click();
-            await new Promise((r) => setTimeout(r, 200));
-          } else {
-            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-          }
+          if (!current() || !isNew() || !option.isConnected) return;
+          option.click();
         }
       }
-    }
-
-    // Only an explicit new chat from the project page uses the native composer here.
-    let { tb, cc, scope } = findVisibleNativeComposer();
-    if (!tb) {
-      await new Promise((r) => setTimeout(r, 260));
-      ({ tb, cc, scope } = findVisibleNativeComposer());
-    }
-    if (!tb || viewEl.contains(tb)) {
-      try { await navigator.clipboard.writeText(clean); } catch {}
-      showToast('已复制消息到剪贴板，按 ⌘V 粘贴发送');
-      return { ok: false };
-    }
-
-    if (clean) writeComposerText(tb, cc, clean); if (images.length) await attachImagesToNativeComposer(tb, images);
-    await new Promise((r) => setTimeout(r, 200));
-    const buttons = Array.from((tb.closest('form') || scope || document).querySelectorAll('button'));
-    const sendBtn = buttons.find((b) => {
-      if (!b.getClientRects().length || viewEl.contains(b) || aside?.contains(b)) return false;
-      const lbl = (b.getAttribute('aria-label') || '').trim();
-      return ['发送', '发送消息', '提交', 'Send', 'Send message', 'Submit'].includes(lbl);
-    });
-    if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') {
-      sendBtn.click();
-    } else if (typeof cc?.requestSubmitWhenReady === 'function') {
-      cc.requestSubmitWhenReady();
-    } else {
-      tb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
-    }
-    setTimeout(refreshRecents, 500);
-    showToast(`已发送到 Codex 对话（项目：${projectName}）`);
-    return { ok: true };
+      const {tb, cc, scope} = await waitFor(destination);
+      if (tb.textContent.trim() || nativeAttachmentCount(scope))
+        throw new Error('原生输入框已有草稿或附件，未覆盖');
+      if (destination()?.tb !== tb) return;
+      if (text) writeComposerText(tb, cc, text);
+      if (images.length && (destination()?.tb !== tb || (await attachImagesToNativeComposer(tb, images, () => destination()?.tb === tb)) !== images.length))
+        throw new Error('图片尚未准备好，未发送');
+      const send = await waitFor(() => {
+        if (destination()?.tb !== tb) throw new Error('目标项目已变化，已停止发送');
+        if (nativeAttachmentCount(scope) !== images.length) return;
+        if (tb.innerText.trim() !== text && tb.textContent.trim() !== text) return;
+        return [...scope.querySelectorAll('button')].find(b => available(b) && b.getClientRects().length &&
+          /^(发送|发送消息|提交|Send|Send message|Submit)$/.test(label(b)));
+      });
+      if (destination()?.tb !== tb || !scope.contains(send) || !available(send) ||
+          nativeAttachmentCount(scope) !== images.length)
+        throw new Error('发送前目标已变化，已停止发送');
+      send.click();
+      closeProjectsView();
+      refreshRecents();
+      return true;
+    } catch (err) {
+      if (current()) showToast(err.message);
+    } finally { startingChat = false; }
   }
 
   // ------------------------------------------------------------------ Data Loading & Real-time Auto Refresh
@@ -2164,7 +2197,7 @@
     const prevSig = state.projects.map((p) => `${p.dirPath}:${p.chatCount}:${p.lastActiveMs}`).join('|');
     const nextSig = next.map((p) => `${p.dirPath}:${p.chatCount}:${p.lastActiveMs}`).join('|');
     state.projects = next;
-    if (state.open && state.level === 'grid' && (!silent || (prevSig !== nextSig && document.activeElement?.id !== 'cpb-search-input'))) {
+    if (state.open && state.level === 'grid' && (!silent || (prevSig !== nextSig && document.activeElement?.id !== 'cpb-grid-search'))) {
       render();
     }
   }
@@ -2188,6 +2221,7 @@
     const nextConvs = convRes.conversations || [];
     const nextSig = nextConvs.map(signature).join('|');
     const ctxChanged = !state.context || state.context.raw !== ctx.raw || (state.context.files?.length !== ctx.files?.length);
+    if (silent && (state.editingInst || startingChat)) return;
     state.context = ctx;
     state.conversations = nextConvs;
     syncProjectTitles();
@@ -2234,7 +2268,9 @@
     return html;
   }
 
-  const stagedComposerImages = new Map(); // inputId -> Array<{ id, name, mimeType, dataUrl, file }>
+  const stagedComposerImages = new Map();
+  const mediaKey = inputId => JSON.stringify([inputId, state.activeDir,
+    inputId === 'cpb-followup-input' ? state.activeConv?.id : null]);
 
   function readFileAsDataUrl(file) {
     return new Promise((resolve, reject) => {
@@ -2247,7 +2283,7 @@
 
   function buildNativeComposerHtml({ inputId, projectName, projectDir, placeholder, draft = '', showTopTray = true }) {
     const nc = readNativeComposerState();
-    const staged = stagedComposerImages.get(inputId) || [];
+    const staged = stagedComposerImages.get(mediaKey(inputId)) || [];
     const hasPayload = Boolean(String(draft || '').trim()) || staged.length > 0;
     const trayHtml = showTopTray
       ? `<div class="cpb-nc-tray">
@@ -2306,10 +2342,11 @@
     const addMenuEl = rootEl.querySelector('[data-cpb-nc-add-menu]');
     const folderBtnEl = rootEl.querySelector('[data-cpb-nc-folder]');
 
-    const getStaged = () => stagedComposerImages.get(inputId) || [];
+    const key = mediaKey(inputId);
+    const getStaged = () => stagedComposerImages.get(key) || [];
     const setStaged = (arr) => {
-      if (arr.length) stagedComposerImages.set(inputId, arr);
-      else stagedComposerImages.delete(inputId);
+      if (arr.length) stagedComposerImages.set(key, arr);
+      else stagedComposerImages.delete(key);
       renderMediaStrip();
       syncActionVisual();
     };
@@ -2394,8 +2431,10 @@
       const val = (input?.value || '').trim();
       const imgs = [...getStaged()];
       if (!val && !imgs.length) return false;
-      setStaged([]);
-      onSubmit(val, imgs);
+      const accepted = () => setStaged(getStaged().filter(img => !imgs.includes(img)));
+      Promise.resolve(onSubmit(val, imgs, accepted)).then(sent => {
+        if (sent === true) accepted();
+      }).catch(err => showToast(err.message));
       return true;
     };
 
@@ -2560,7 +2599,8 @@
       render();
     }
     const request = ++readerRequest;
-    const data = await rpc('readConversation', { source, id });
+    const data = await rpc('readConversation', { source, id, revision: silent ? state.activeConv?.revision : undefined });
+    if (data.unchanged) return;
     if (request !== readerRequest || !state.open || state.level !== 'reader' || state.activeConv?.id !== id) return;
     if (!silent && !history && data.primaryCodexId) {
       // A link appeared since the last sidebar snapshot.
@@ -2573,7 +2613,7 @@
     // Don't unmount an unsent local draft if a link appears during a refresh.
     if (silent && !prevTarget && data.primaryCodexId && viewEl.querySelector('#cpb-followup-input')?.value) return;
     const prev = state.activeConv?.messages || [];
-    const changed = prev.length !== data.messages.length ||
+    const changed = (data.revision && data.revision !== state.activeConv?.revision) || prev.length !== data.messages.length ||
       prev.some((msg, i) => msg.text !== data.messages[i].text || msg.role !== data.messages[i].role);
     state.activeConv = { ...data, history: silent ? state.activeConv.history : history, loading: false };
     state.pendingTurn = data.pendingContinuation || null;
@@ -2673,7 +2713,7 @@
     });
   }
 
-  function renderGrid() {
+  function renderGrid(cardsOnly = false) {
     if (state.showArchive) return renderArchive();
     updateRecentSelection();
     const q = state.searchQuery.trim().toLowerCase();
@@ -2699,6 +2739,11 @@
           .join('')
       : `<div class="cpb-muted-note" style="padding:36px 0;text-align:center;">暂无匹配的项目</div>`;
 
+    if (cardsOnly) {
+      viewEl.querySelector('.cpb-card-grid').innerHTML = cardsHtml;
+      bindProjectCards();
+      return;
+    }
     const prevSearch = viewEl.querySelector('#cpb-grid-search');
     const hadFocus = prevSearch && document.activeElement === prevSearch;
     const selStart = hadFocus ? prevSearch.selectionStart : null;
@@ -2738,8 +2783,14 @@
         if (typeof selStart === 'number') searchInput.setSelectionRange(selStart, selStart);
       }
       searchInput.addEventListener('input', (e) => {
-        state.searchQuery = e.target.value;
-        renderGrid();
+        if (!e.isComposing) {
+          state.searchQuery = e.target.value;
+          renderGrid(true);
+        }
+      });
+      searchInput.addEventListener('compositionend', () => {
+        state.searchQuery = searchInput.value;
+        renderGrid(true);
       });
     }
     viewEl.querySelector('#cpb-grid-sort')?.addEventListener('click', () => {
@@ -2748,7 +2799,7 @@
     });
     viewEl.querySelector('#cpb-grid-new')?.addEventListener('click', async () => {
       try {
-        const res = await rpc('createProject', {}, 120000);
+        const res = await rpc('createProject', {}, 0);
         if (!res || res.canceled) return;
         showToast(`已创建互通项目「${res.name}」（反重力与 Codex 已同步）`);
         await loadProjectsList();
@@ -2758,6 +2809,10 @@
         showToast(`创建失败：${err.message}`);
       }
     });
+    bindProjectCards();
+  }
+
+  function bindProjectCards() {
     viewEl.querySelectorAll('[data-cpb-open-dir]').forEach((card) => {
       card.addEventListener('click', () => {
         const dir = card.getAttribute('data-cpb-open-dir');
@@ -2772,7 +2827,8 @@
     updateRecentSelection();
     const proj = getActiveProject();
     const ctx = state.context;
-    const prose = ctx ? ctx.prose || '' : '';
+    const oldEditor = viewEl.querySelector('#cpb-inst-editor');
+    const prose = state.editingInst && oldEditor ? oldEditor.value : ctx?.prose || '';
     const files = ctx && Array.isArray(ctx.files) ? ctx.files : [];
     const tasks = ctx && Array.isArray(ctx.scheduledTasks) ? ctx.scheduledTasks : [];
 
@@ -2827,7 +2883,8 @@
           .join('')
       : `<div class="cpb-muted-note">为这个项目设置定期自动执行的任务。</div>`;
 
-    const prevDraft = viewEl.querySelector('#cpb-pd-composer')?.value || '';
+    const previousComposer = viewEl.querySelector('#cpb-pd-composer');
+    const prevDraft = previousComposer?.dataset.projectDir === proj.dirPath ? previousComposer.value : '';
 
     viewEl.innerHTML = `
       <div class="cpb-topbar">
@@ -2909,33 +2966,44 @@
       loadProjectsList().catch(() => {});
     });
 
+    const setMoreOpen = (open) => {
+      state.moreMenuOpen = open;
+      viewEl.querySelector('#cpb-more-menu')?.classList.toggle('open', open);
+    };
     viewEl.querySelector('#cpb-detail-more')?.addEventListener('click', (e) => {
       e.stopPropagation();
-      state.moreMenuOpen = !state.moreMenuOpen;
-      viewEl.querySelector('#cpb-more-menu')?.classList.toggle('open', state.moreMenuOpen);
+      setMoreOpen(!state.moreMenuOpen);
     });
     viewEl.querySelector('#cpb-act-open-dir')?.addEventListener('click', () => {
-      state.moreMenuOpen = false;
+      setMoreOpen(false);
       rpc('openPath', { targetPath: proj.dirPath }).catch(() => {});
     });
     viewEl.querySelector('#cpb-act-sync')?.addEventListener('click', async () => {
-      state.moreMenuOpen = false;
-      const res = await rpc('syncNow');
-      showToast(`同步完成：新增到 Codex ${(res.addedToCodex || []).length}、反重力 ${(res.addedToAntigravity || []).length}`);
-      loadProjectDetail(proj.dirPath, { silent: false }).catch(() => {});
+      setMoreOpen(false);
+      try {
+        if (state.editingInst) return showToast('请先保存或取消项目指令编辑');
+        const res = await rpc('syncNow');
+        if (res.error) throw new Error(res.error);
+        showToast(`同步完成：新增到 Codex ${(res.addedToCodex || []).length}、反重力 ${(res.addedToAntigravity || []).length}`);
+        if (state.level === 'detail' && state.activeDir === proj.dirPath && !state.editingInst) {
+          await loadProjectDetail(proj.dirPath, { silent:false });
+        }
+      } catch (err) { showToast('同步失败：' + err.message); }
     });
     viewEl.querySelector('#cpb-act-toggle-native')?.addEventListener('click', () => {
-      state.moreMenuOpen = false;
+      setMoreOpen(false);
       state.hideNativeSidebarProjects = !state.hideNativeSidebarProjects;
       localStorage.setItem('cpb_hide_native_projects', state.hideNativeSidebarProjects ? '1' : '0');
       syncNativeProjectsVisibility();
       renderDetail();
     });
 
+    viewEl.querySelector('#cpb-pd-composer').dataset.projectDir = proj.dirPath;
     const triggerAddFiles = async () => {
+      if (state.editingInst) return showToast('请先保存或取消项目指令编辑');
       try {
-        const res = await rpc('pickAndAddFiles', { dirPath: proj.dirPath }, 120000);
-        if (res?.added?.length) {
+        const res = await rpc('pickAndAddFiles', { dirPath: proj.dirPath }, 0);
+        if (res?.added?.length && state.open && state.level === 'detail' && state.activeDir === proj.dirPath && !state.editingInst) {
           state.context = res.context;
           renderDetail();
           showToast(`已添加 ${res.added.length} 个参考文件（双端已同步）`);
@@ -2946,7 +3014,7 @@
     };
     wireNativeComposer(viewEl.querySelector('[data-cpb-nc-root]'), {
       inputId: 'cpb-pd-composer',
-      onSubmit: (text, images) => startProjectChat(proj.name, text, images),
+      onSubmit: (text, images) => startProjectChat(proj, text, images),
       onAddFile: triggerAddFiles,
       onOpenFolder: () => rpc('openPath', { targetPath: proj.dirPath }).catch(() => {}),
     });
@@ -2967,7 +3035,9 @@
       const ed = viewEl.querySelector('#cpb-inst-editor');
       if (!ed) return;
       try {
-        state.context = await rpc('saveInstructions', { dirPath: proj.dirPath, prose: ed.value });
+        const saved = await rpc('saveInstructions', { dirPath: proj.dirPath, prose: ed.value, expectedRaw: ctx?.raw ?? '' });
+        if (!ed.isConnected) return;
+        state.context = saved;
         state.editingInst = false;
         renderDetail();
         showToast('已保存项目根目录 AGENTS.md（反重力与 Codex 实时同步）');
@@ -2989,9 +3059,15 @@
     viewEl.querySelectorAll('[data-cpb-del-file]').forEach((b) => {
       b.addEventListener('click', async () => {
         const name = b.getAttribute('data-cpb-del-file');
-        state.context = await rpc('removeFile', { dirPath: proj.dirPath, fileName: name });
-        renderDetail();
-        showToast(`已移除 ${name}`);
+        if (state.editingInst) return showToast('请先保存或取消项目指令编辑');
+        if (!window.confirm(`从项目中删除参考文件「${name}」的副本？`)) return;
+        try {
+          const updated = await rpc('removeFile', { dirPath: proj.dirPath, fileName: name });
+          if (state.activeDir !== proj.dirPath || state.level !== 'detail') return;
+          state.context = updated;
+          renderDetail();
+          showToast(`已移除 ${name}`);
+        } catch (err) { showToast('移除失败：' + err.message); }
       });
     });
 
@@ -3097,7 +3173,7 @@
 
     wireNativeComposer(viewEl.querySelector('[data-cpb-nc-root]'), {
       inputId: 'cpb-followup-input',
-      onSubmit: async (followUpText, images = []) => {
+      onSubmit: async (followUpText, images = [], accepted) => {
         const sendKey = conv.id;
         if (conv.loading || sending.has(sendKey) || state.pendingTurn) {
           showToast('请等待当前对话加载或回复完成');
@@ -3120,6 +3196,7 @@
               fresh.primaryCodexId || fresh.dispatchPlan?.mode !== 'in_place') {
             throw new Error('对话绑定已变化，请重新打开原对话');
           }
+          accepted();
           const inputEl = viewEl.querySelector('#cpb-followup-input');
           if (inputEl?.value.trim() === followUpText) {
             inputEl.value = '';
@@ -3141,7 +3218,10 @@
         } catch (err) {
           if (stillHere()) {
             state.pendingTurn = null;
-            if (Array.isArray(images) && images.length) stagedComposerImages.set('cpb-followup-input', images);
+            if (Array.isArray(images) && images.length) {
+              const key = mediaKey('cpb-followup-input');
+              stagedComposerImages.set(key, [...new Set([...images, ...(stagedComposerImages.get(key) || [])])]);
+            }
             renderReader();
             const input = viewEl.querySelector('#cpb-followup-input');
             if (input && !input.value && effectiveText) {
@@ -3157,7 +3237,7 @@
       },
       onAddFile: async () => {
         try {
-          const res = await rpc('pickAndAddFiles', { dirPath: proj.dirPath }, 120000);
+          const res = await rpc('pickAndAddFiles', { dirPath: proj.dirPath }, 0);
           if (res?.added?.length) showToast(`已添加 ${res.added.length} 个参考文件到项目`);
         } catch (err) {
           showToast(`添加失败：${err.message}`);
@@ -3291,10 +3371,11 @@
   const peerTimer = setInterval(refreshPeerTurns,3000);
   onCleanup(()=>{clearInterval(peerTimer);clearPeerNodes();});
 
+  let sidebarFrame = 0;
+  onCleanup(() => cancelAnimationFrame(sidebarFrame));
   const domObserver = new MutationObserver((changes) => {
-    syncTheme();
-    ensureSidebarProjectsButton();
-    const aside = findSidebarAside();
+    if (changes.some(c => c.target === document.documentElement || c.target === document.body)) syncTheme();
+    const aside = observedAside?.isConnected ? observedAside : findSidebarAside();
     if (!aside) return;
     const sidebarChanged = changes.some((change) => {
       if (!aside.contains(change.target) && !change.target.contains(aside)) return false;
@@ -3304,7 +3385,11 @@
       return [...change.addedNodes, ...change.removedNodes].some((node) =>
         !node.matches?.('[data-cpb-item], [data-cpb-pins], #cpb-recent-fallback'));
     });
-    if (sidebarChanged) syncRecentRows();
+    if ((aside !== observedAside || sidebarChanged) && !sidebarFrame) sidebarFrame = requestAnimationFrame(() => {
+      sidebarFrame = 0;
+      ensureSidebarProjectsButton();
+      syncRecentRows();
+    });
   });
   domObserver.observe(document.documentElement, {
     childList: true, subtree: true, attributes: true,

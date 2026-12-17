@@ -1,5 +1,5 @@
 import { setSidebarState } from '../lib/sidebar-state.mjs';
-import { listProjectConversations, readCodexConversation } from '../lib/cross-chat.mjs';
+import { getProjectsChatStats, listProjectConversations, readCodexConversation } from '../lib/cross-chat.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -188,4 +188,23 @@ test('project, recents and reader use the latest indexed title instead of attach
   check('示例标题');
   fs.appendFileSync(index,'"thread","thread_name":"新名称"}\n');
   check('新名称');
+});
+
+test('card matches detail for linked, archived, nested and untitled records', t => {
+  const {paths,parent,child,addAgy,addCodex} = fixture(t);
+  addAgy('a',parent,1);
+  addCodex('paired',2,{archived:1});
+  linkThreads({agyId:'a',codexId:'paired'},paths);
+  addCodex('child',3,{cwd:child});
+  addCodex('hidden',4);
+  addCodex('empty',5);
+  const db = new DatabaseSync(paths.codexStateDb);
+  db.exec("UPDATE threads SET title=' ', first_user_message='' WHERE id='empty'");
+  db.close();
+  setSidebarState({source:'codex',id:'hidden',action:'archive'},paths);
+  const stats = getProjectsChatStats([parent,child],paths);
+  for (const dir of [parent, child]) {
+    assert.deepEqual(listProjectConversations(dir,paths).map(c=>c.id),['child']);
+    assert.equal(stats[dir].totalCount,1);
+  }
 });

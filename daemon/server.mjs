@@ -12,9 +12,11 @@ import {
   readUnifiedConversation,
 } from '../lib/cross-chat.mjs';
 import { continueAntigravity, pendingContinuation } from '../lib/continuations.mjs';
-import { startMacCodexBootstrap } from '../lib/mac-bootstrap.mjs';
+import { startMacCodexBootstrap, defaultPort, runningPort } from '../lib/mac-bootstrap.mjs';
 import { setSidebarState } from '../lib/sidebar-state.mjs';
-import { linkThreads } from '../lib/thread-links.mjs';
+import { createHash } from 'node:crypto';
+import { acquireDaemonLock, injectScript } from '../lib/daemon-runtime.mjs';
+import { preferences } from '../lib/preferences.mjs';
 import { openPathInOS, pickFilesMacOS, pickFolderMacOS, revealInFinder } from '../lib/macos-picker.mjs';
 import { getDefaultPaths, normalizeDirPath } from '../lib/paths.mjs';
 import {
@@ -23,13 +25,13 @@ import {
   removeReferenceFile,
   saveProjectInstructions,
 } from '../lib/project-context.mjs';
-import { listUnifiedProjects, syncProjects } from '../lib/project-sync.mjs';
+import { listUnifiedProjects, syncProjects, isSyncableDir } from '../lib/project-sync.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const CLIENT_INJECT_PATH = path.join(__dirname, 'client-inject.js');
 
-const CDP_PORT = Number(process.env.CODEX_CDP_PORT || 9229);
+let CDP_PORT = runningPort();
 const SYNC_INTERVAL_MS = Number(process.env.CODEX_BRIDGE_SYNC_MS || 30000);
 const POLL_INTERVAL_MS = 2500;
 const PATHS = getDefaultPaths();
@@ -38,47 +40,21 @@ const LOG_FILE = path.join(PATHS.bridgeStateDir, 'daemon.log');
 
 function log(msg) {
   const line = `${new Date().toISOString()} ${msg}`;
-  console.log(line);
   try {
     fs.mkdirSync(PATHS.bridgeStateDir, { recursive: true });
+    if (fs.statSync(LOG_FILE, { throwIfNoEntry:false })?.size > 2 * 1024 * 1024)
+      fs.renameSync(LOG_FILE, LOG_FILE + '.1');
     fs.appendFileSync(LOG_FILE, line + '\n', 'utf8');
   } catch {}
-}
-
-function acquirePidLock() {
-  fs.mkdirSync(PATHS.bridgeStateDir, { recursive: true });
-  if (fs.existsSync(PID_FILE)) {
-    const oldPid = Number(fs.readFileSync(PID_FILE, 'utf8').trim());
-    if (oldPid && oldPid !== process.pid) {
-      try {
-        process.kill(oldPid, 0);
-        // Existing live daemon: stop it gently so latest code takes over
-        process.kill(oldPid, 'SIGTERM');
-      } catch {
-        // Stale PID
-      }
-    }
-  }
-  fs.writeFileSync(PID_FILE, String(process.pid), 'utf8');
-  const cleanupPid = () => {
-    try {
-      if (fs.existsSync(PID_FILE) && fs.readFileSync(PID_FILE, 'utf8').trim() === String(process.pid)) {
-        fs.unlinkSync(PID_FILE);
-      }
-    } catch {}
-  };
-  process.on('SIGINT', () => { cleanupPid(); process.exit(0); });
-  process.on('SIGTERM', () => { cleanupPid(); process.exit(0); });
-  process.on('exit', cleanupPid);
 }
 
 // ------------------------------------------------------------------ RPC Handler
 
 let lastSyncSummary = null;
 
-function safeSync(reason = 'timer') {
+function safeSync(reason = 'timer', options) {
   try {
-    const res = syncProjects();
+    const res = syncProjects({}, options);
     lastSyncSummary = res;
     if (res.addedToCodex.length || res.addedToAntigravity.length || res.trustedAdded.length) {
       log(
@@ -136,7 +112,7 @@ async function handleRpc(action, params = {}) {
       return { ...ctx, scheduledTasks: readProjectScheduledTasks(params.dirPath) };
     }
     case 'saveInstructions': {
-      const ctx = saveProjectInstructions(params.dirPath, params.prose);
+      const ctx = saveProjectInstructions(params.dirPath, params.prose, params.expectedRaw);
       return { ...ctx, scheduledTasks: readProjectScheduledTasks(params.dirPath) };
     }
     case 'pickAndAddFiles': {
@@ -168,7 +144,11 @@ async function handleRpc(action, params = {}) {
     case 'readConversation': {
       const conv = readUnifiedConversation(params.source, params.id);
       if (!conv) throw new Error('Conversation not found');
+      const pending = conv.source === 'antigravity' ? pendingContinuation(conv.id) : null;
+      const revision = createHash('sha256').update(JSON.stringify([conv, pending])).digest('hex');
+      if (params.revision === revision && !params.followUp) return {unchanged:true};
       return {
+        revision,
         ...conv,
         continuationPrompt: buildContinuationPrompt(conv, {
           targetApp: 'Codex',
@@ -176,25 +156,16 @@ async function handleRpc(action, params = {}) {
           agyId: conv.source === 'antigravity' ? conv.id : '',
         }),
         dispatchPlan: buildSmartCodexPayload(conv, params.followUp || ''),
-        pendingContinuation: conv.source === 'antigravity' ? pendingContinuation(conv.id) : null,
+        pendingContinuation: pending,
       };
     }
     case 'continueAntigravity':
       return continueAntigravity(params);
-    case 'recordThreadLink': {
-      const entry = linkThreads({
-        agyId: params.agyId,
-        codexId: params.codexId,
-        title: params.title || '',
-        dirPath: params.dirPath || '',
-        syncedAgyCount: typeof params.syncedAgyCount === 'number' ? params.syncedAgyCount : null,
-      });
-      return { ok: Boolean(entry), link: entry };
-    }
     case 'createProject': {
       const dirPath = await pickFolderMacOS();
       if (!dirPath) return { canceled: true };
       const norm = normalizeDirPath(dirPath);
+      if (!isSyncableDir(norm, PATHS.home)) throw new Error('该目录无法同步，请选择具体的项目子目录');
       const name = path.basename(norm);
       // Create Antigravity project JSON if missing, then syncProjects pushes it to Codex + config.toml
       const agyExisting = listUnifiedProjects().find((p) => p.dirPath === norm);
@@ -214,7 +185,10 @@ async function handleRpc(action, params = {}) {
         fs.mkdirSync(PATHS.agyProjectsDir, { recursive: true });
         fs.writeFileSync(path.join(PATHS.agyProjectsDir, `${id}.json`), JSON.stringify(payload, null, 2) + '\n', 'utf8');
       }
-      safeSync('createProject');
+      const result = safeSync('createProject', {restoreDir:norm});
+      if (result.error) throw new Error(result.error);
+      const current = listUnifiedProjects().find(p => p.dirPath === norm);
+      if (!current?.inCodex || !current.inAntigravity) throw new Error('项目尚未在两端同时可用，请检查同步状态');
       return { canceled: false, name, dirPath: norm };
     }
     default:
@@ -227,7 +201,7 @@ async function handleRpc(action, params = {}) {
 const attachedTargets = new Map(); // targetId -> { ws, cdpSeq, pendingCdp, scriptMtime }
 
 function getInjectScript() {
-  return fs.readFileSync(CLIENT_INJECT_PATH, 'utf8');
+  return `window.__cpbPreferences=${JSON.stringify(preferences())};\n` + fs.readFileSync(CLIENT_INJECT_PATH, 'utf8');
 }
 
 function sendCdp(session, method, params = {}) {
@@ -247,18 +221,8 @@ function sendCdp(session, method, params = {}) {
 }
 
 async function injectWorkbench(session) {
-  if (session.injecting) return;
-  session.injecting = true;
-  try {
-    const code = getInjectScript();
-    await sendCdp(session, 'Runtime.enable');
-    await sendCdp(session, 'Page.enable');
-    await sendCdp(session, 'Runtime.addBinding', { name: '__codexBridgeSend' });
-    await sendCdp(session, 'Runtime.evaluate', { expression: code, awaitPromise: false });
-    session.scriptMtime = fs.statSync(CLIENT_INJECT_PATH).mtimeMs;
-  } finally {
-    session.injecting = false;
-  }
+  const mtime = fs.statSync(CLIENT_INJECT_PATH).mtimeMs;
+  return injectScript(session, sendCdp, getInjectScript(), mtime);
 }
 
 function attachTarget(target) {
@@ -278,7 +242,7 @@ function attachTarget(target) {
   ws.onopen = async () => {
     try {
       await injectWorkbench(session);
-      log(`[cdp] Attached & injected workbench into ${target.url}`);
+      log('[cdp] Attached & injected workbench');
     } catch (err) {
       log(`[cdp] Inject error on ${targetId}: ${err.message}`);
     }
@@ -323,9 +287,12 @@ function attachTarget(target) {
   };
 
   const detach = () => {
-    for (const [, p] of session.pendingCdp) clearTimeout(p.timer);
+    for (const p of session.pendingCdp.values()) {
+      clearTimeout(p.timer);
+      p.reject(new Error('CDP disconnected'));
+    }
     session.pendingCdp.clear();
-    attachedTargets.delete(targetId);
+    if (attachedTargets.get(targetId) === session) attachedTargets.delete(targetId);
   };
   ws.onclose = detach;
   ws.onerror = detach;
@@ -339,15 +306,19 @@ async function pollCdp() {
     const curScriptMtime = fs.statSync(CLIENT_INJECT_PATH).mtimeMs;
     for (const t of targets) {
       if (t.type !== 'page' || !t.webSocketDebuggerUrl) continue;
-      if (!String(t.url || '').startsWith('app://')) continue;
+      if (!String(t.url || '').startsWith('app://-/')) continue;
+      const endpoint = new URL(t.webSocketDebuggerUrl);
+      if (endpoint.protocol !== 'ws:' || !['127.0.0.1','localhost'].includes(endpoint.hostname) ||
+          Number(endpoint.port) !== CDP_PORT) continue;
       const existing = attachedTargets.get(t.id);
       if (!existing) {
         attachTarget(t);
-      } else if (existing.scriptMtime && existing.scriptMtime !== curScriptMtime) {
+      } else if (existing.ws.readyState === WebSocket.OPEN && existing.scriptMtime !== curScriptMtime) {
         injectWorkbench(existing).catch(() => {});
       }
     }
   } catch {
+    if (!attachedTargets.size && CDP_PORT !== defaultPort) CDP_PORT = runningPort();
     // Codex CDP not running; daemon stays idle and keeps bidirectional sync running
   }
 }
@@ -359,14 +330,24 @@ if (process.argv.includes('--sync-once')) {
   process.exit(0);
 }
 
-acquirePidLock();
+fs.mkdirSync(PATHS.bridgeStateDir, {recursive:true, mode:0o700});
+const release = acquireDaemonLock(PID_FILE);
+// launchd keeps the file descriptor open, so rotate diagnostics in place.
+const diagnostics = path.join(PATHS.bridgeStateDir, 'launchd.log');
+try {
+  if (fs.lstatSync(diagnostics, {throwIfNoEntry:false})?.isFile() && fs.statSync(diagnostics).size > 2 * 1024 * 1024) {
+    fs.copyFileSync(diagnostics, diagnostics + '.1');
+    fs.truncateSync(diagnostics);
+  }
+} catch (err) { log('Unable to rotate launchd diagnostics: ' + err.code); }
+process.once('exit', release);
 log(`[boot] codex-project-bridge daemon started (pid=${process.pid}, cdpPort=${CDP_PORT})`);
 safeSync('boot');
 setInterval(() => safeSync('timer'), SYNC_INTERVAL_MS);
 pollCdp();
 setInterval(pollCdp, POLL_INTERVAL_MS);
 const macBootstrap = startMacCodexBootstrap({
-  cdpPort: CDP_PORT,
+  cdpPort: defaultPort,
   codexHome: PATHS.codexHome,
   stateDir: PATHS.bridgeStateDir,
   log,
@@ -377,5 +358,6 @@ const macBootstrap = startMacCodexBootstrap({
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
     macBootstrap.stop();
+    process.exit(0);
   });
 }

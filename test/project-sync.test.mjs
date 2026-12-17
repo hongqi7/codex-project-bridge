@@ -34,7 +34,7 @@ function initCodexStateDb(dbPath) {
 }
 
 test('project-sync syncs bidirectionally, preserves existing metadata, and is idempotent', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cpb-sync-'));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cpb-sync-')));
   const agyProjectsDir = path.join(root, 'agy-projects');
   const codexHome = path.join(root, 'codex-home');
   const codexStateDb = path.join(codexHome, 'state_5.sqlite');
@@ -124,13 +124,21 @@ test('project-sync syncs bidirectionally, preserves existing metadata, and is id
     assert.equal(res2.trustedAdded.length, 0);
     assert.equal(listUnifiedProjects(overrides).length, 2);
 
-    // Deterministic UUID guarantees re-running after delete creates the exact same JSON filename
     const bJson = agyProjs.find((p) => p.dirPath === projB);
-    assert.ok(bJson);
     fs.unlinkSync(bJson.file);
-    const res3 = syncProjects(overrides);
-    assert.equal(res3.addedToAntigravity.length, 1);
-    assert.equal(res3.addedToAntigravity[0].id, bJson.id);
+    assert.equal(syncProjects(overrides).addedToAntigravity.length, 0);
+    assert.equal(syncProjects(overrides).addedToAntigravity.length, 0);
+    assert.equal(syncProjects(overrides, { restoreDir: projB }).addedToAntigravity[0].id, bJson.id);
+    const db2 = new DatabaseSync(codexStateDb);
+    db2.prepare('DELETE FROM project_roots WHERE path=?').run(projA);
+    db2.close();
+    const side = new DatabaseSync(codexGlobalStateDb);
+    side.exec("DELETE FROM settings WHERE key='local-projects'");
+    side.close();
+    const result = syncProjects(overrides);
+    assert.equal(result.addedToCodex.length, 0);
+    assert.equal(result.addedToCodexSidebar.length, 0);
+    assert.equal(readAntigravityProjects(overrides).length, 2);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

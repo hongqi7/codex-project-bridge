@@ -2,11 +2,10 @@
 # Zero-patch launcher for Codex Desktop with local CDP enabled (shares ~/.codex, isolated Chromium profile)
 set -euo pipefail
 
-PORT="${CODEX_CDP_PORT:-9229}"
+PORT="${CODEX_CDP_PORT:-9239}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-NODE_BIN="/opt/homebrew/bin/node"
-[ -x "$NODE_BIN" ] || NODE_BIN="$(command -v node)"
+NODE_BIN="$(command -v node)"
 DEFAULT_PROFILE="$HOME/Library/Application Support/Codex"
 CDP_PROFILE="$HOME/Library/Application Support/Codex-CDP"
 APP_BIN="/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"
@@ -17,12 +16,16 @@ if [ ! -x "$APP_BIN" ]; then
 fi
 
 # Already running with CDP? Just activate the window.
-if curl -fsS --max-time 1 "http://127.0.0.1:${PORT}/json/version" >/dev/null 2>&1; then
+if curl -fsS --max-time 1 "http://127.0.0.1:${PORT}/json/list" 2>/dev/null | grep -q 'app://-/'; then
   osascript -e 'tell application "ChatGPT" to activate' >/dev/null 2>&1 || true
   echo "Codex CDP instance is already active on 127.0.0.1:${PORT}."
   exit 0
 fi
 
+if nc -z 127.0.0.1 "$PORT" 2>/dev/null; then
+  echo "Port already in use. Set CODEX_CDP_PORT." >&2
+  exit 1
+fi
 # Check if standard Codex without CDP is running
 if pgrep -x "ChatGPT" >/dev/null 2>&1; then
   if [ "${1:-}" = "--restart" ]; then
@@ -59,6 +62,6 @@ export CODEX_ELECTRON_USER_DATA_PATH="$CDP_PROFILE"
   --args \
   --user-data-dir="$CDP_PROFILE" \
   --remote-debugging-port="$PORT" \
-  --remote-allow-origins="*"
+  --remote-debugging-address=127.0.0.1
 
 echo "Launched Codex Desktop via LaunchServices with CDP on 127.0.0.1:${PORT} (CODEX_HOME=$CODEX_HOME)."

@@ -45,7 +45,7 @@ test('first and repeated follow-ups persist under the original ID without native
   const read = () => readUnifiedConversation('antigravity', id, paths);
   assert.equal(buildSmartCodexPayload(read(), params.followUp, paths).mode, 'in_place');
   await continueAntigravity(params, paths, async (dir, prompt) => {
-    assert.equal(dir, dirPath);
+    assert.equal(dir, fs.realpathSync.native(dirPath));
     assert.match(prompt, /原答案/);
     assert.ok(prompt.endsWith('首次追问'));
     return '第一次回复';
@@ -81,7 +81,7 @@ test('duplicate, failed, cross-project and already linked sends cannot create tu
   assert.equal(pendingContinuation(id), null);
   assert.equal(readUnifiedConversation('antigravity', id, paths).messages.length, 2);
   await assert.rejects(continueAntigravity({ ...params, dirPath: paths.home }, paths, assert.fail), /所属项目/);
-  linkThreads({ agyId: id, codexId: 'saved', syncedAgyCount: 2 }, paths);
+  linkThreads({ agyId: id, codexId: 'saved' }, paths);
   linkThreads({ agyId: id, codexId: 'clone', makePrimary: false }, paths);
   await assert.rejects(continueAntigravity(params, paths, assert.fail), /绑定已变化/);
   for (const [source, key] of [['codex', 'clone'], ['antigravity', id]]) {
@@ -109,7 +109,8 @@ test('CLI gets the prompt on stdin, runs ephemerally and only returns a complete
     const assert = require('node:assert/strict');
     const fs = require('node:fs');
     const question = fs.readFileSync(0, 'utf8');
-    assert.deepEqual(process.argv.slice(2), ['exec', '--ephemeral', '--skip-git-repo-check', '--json', '-']);
+    const extra = question === 'images' ? ['-i', process.argv[1], '-i', process.argv[1], '--'] : [];
+    assert.deepEqual(process.argv.slice(2), ['exec', '--ephemeral', '--skip-git-repo-check', '--json', ...extra, '-']);
     assert.equal(fs.realpathSync(process.cwd()), fs.realpathSync(__dirname));
     const send = (obj) => console.log(JSON.stringify(obj));
     send({ type: 'item.completed', item: { type: 'agent_message', text: 'progress' } });
@@ -120,6 +121,7 @@ test('CLI gets the prompt on stdin, runs ephemerally and only returns a complete
       send({ type: 'turn.completed' });
     }
   `, { mode: 0o700 });
+  assert.equal(await runEphemeralCodex(params.dirPath, 'images', cli, [cli, cli]), 'images');
   const prompt = '多行\n$(pwd) --help';
   assert.equal(await runEphemeralCodex(params.dirPath, prompt, cli), prompt);
   await assert.rejects(runEphemeralCodex(params.dirPath, 'fail', cli), /failed after progress/);

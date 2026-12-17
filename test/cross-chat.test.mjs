@@ -215,6 +215,7 @@ test('cross-chat reads Antigravity + Codex conversations read-only and builds co
     add(9, {type:'agentMessage',phase:'final_answer',text:'answer C2'});
     add(10,{type:'agentMessage',phase:'final_answer',text:'已记。'});
     next.close();
+    fs.writeFileSync(path.join(overrides2.bridgeStateDir, 'preferences.json'), JSON.stringify({hideMemoryFeedback:true}));
     const mirror = source => linkedTimeline(source, source==='codex'?'cdx-cont-1':'agy-c1', overrides2)
       .map(b=>[b.before,b.turns[0].question,b.turns[0].answer]);
     assert.deepEqual(mirror('codex'),[['turn-1','A1','answer A1'],['turn-2','A2','answer A2']]);

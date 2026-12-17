@@ -37,6 +37,7 @@ test('parseCodexMainProcesses extracts only official main app processes and igno
     age: 5,
     appBundle: '/Applications/ChatGPT.app',
     hasCdp: true,
+    port: 9229,
     hasCustomUserData: true,
   });
   assert.equal(procs[2].pid, 105);

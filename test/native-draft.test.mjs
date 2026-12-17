@@ -36,6 +36,7 @@ test('injected conversation reader', {
     }));
     await page.goto('https://bridge.test/');
     await page.evaluate((options) => {
+      window.__cpbPreferences = options.preferences;
       window.news = window.sent = window.rowClicks = window.writes = 0;
       window.routes = [];
       window.actions = [];
@@ -54,7 +55,7 @@ test('injected conversation reader', {
       if (!options.noRouter) {
         document.querySelector('aside').__reactFiber$test = { memoizedProps: { value: { router } } };
       }
-      const project = { dirPath: '/project', name: '项目一' };
+      const project = { dirPath: '/project', name: '项目一', codexId: 'p1' };
       const row = { dirPath: project.dirPath, projectName: project.name, source: 'antigravity',
         id: 'agy', title: '示例对话', linked: true, primaryCodexId: 'paired', linkedCodexIds: ['older', 'paired'] };
       const rows = [row,
@@ -90,18 +91,21 @@ test('injected conversation reader', {
             conversations: rows.filter(r=>!localStates.has(r.id)).map((r) =>
             options.legacy ? { ...r, primaryCodexId: undefined } : r), nativeTimes: {} },
           listConversations: { conversations: rows },
-          readContext: { files: [] },
+          readContext: { files: options.files || [], raw: 'base', prose: 'base' },
           readConversation: {
+            pendingContinuation: options.pending ? {text:'busy'} : null,
             ...conv, messages: window.messages, continuationPrompt: '完整历史',
             dispatchPlan: { mode: conv?.primaryCodexId ? 'resume' : 'in_place' },
           },
         }[action];
-        const deliver = () => window.__codexBridgeDeliver(JSON.stringify({ id, ok: true, data }));
+        if (action === 'saveInstructions') window.expectedRaw = params.expectedRaw;
+        const deliver = () => window.__codexBridgeDeliver(JSON.stringify({ id, ok: !options.fail?.includes(action), data, error:'test-error' }));
         if (options.hold && action === 'listRecentConversations' && params.threadId !== 'other') window.deliver = deliver;
         else if (options.delay && action === 'listConversations') window.deliver = deliver;
         else deliver();
       };
     }, options);
+    page.on('pageerror', err => assert.fail(err.message));
     await page.addScriptTag({ path: script });
     await page.waitForSelector('[data-cpb-recent="agy"]');
     return page;
@@ -123,6 +127,121 @@ test('injected conversation reader', {
       window.originalEditor === document.querySelector('.ProseMirror'),
       window.actions.filter((a) => ['recordThreadLink', 'continueAntigravity'].includes(a))]), [0, 0, 0, true, []]);
   }
+
+  await t.test('cancel deletion, report delete and sync failures, preserve conflicting edits', async t => {
+    const page = await mountBridge(t, {files:[{name:'file', path:'/file'}],fail:['removeFile','syncNow','saveInstructions']});
+    await openProject(page);
+    page.once('dialog', dialog => dialog.dismiss());
+    await page.click('[data-cpb-del-file]');
+    assert.equal(await page.evaluate(()=>window.actions.includes('removeFile')),false);
+    page.once('dialog', dialog => dialog.accept());
+    await page.click('[data-cpb-del-file]');
+    await page.getByText(/移除失败/).waitFor();
+    await page.click('#cpb-detail-more');
+    await page.click('#cpb-act-sync');
+    await page.getByText(/同步失败/).waitFor();
+    await page.click('#cpb-edit-inst-btn');
+    await page.fill('#cpb-inst-editor','draft');
+    await page.click('#cpb-inst-save');
+    await page.getByText(/保存失败/).waitFor();
+    assert.equal(await page.inputValue('#cpb-inst-editor'),'draft');
+    assert.equal(await page.evaluate(()=>window.expectedRaw),'base');
+  });
+
+  await t.test('composition and filtering preserve the search element and card actions', async t => {
+    const page = await mountBridge(t);
+    await page.click('#cpb-sidebar-proj-btn');
+    await page.waitForSelector('[data-cpb-open-dir]');
+    const result = await page.evaluate(() => {
+      const input = document.querySelector('#cpb-grid-search');
+      input.focus();
+      input.value = 'pinyin';
+      input.dispatchEvent(new InputEvent('input',{isComposing:true}));
+      const count = document.querySelectorAll('[data-cpb-open-dir]').length;
+      input.value='项目';
+      input.dispatchEvent(new CompositionEvent('compositionend'));
+      return [count, input === document.activeElement, input.isConnected];
+    });
+    assert.deepEqual(result,[1,true,true]);
+    await page.click('[data-cpb-open-dir]');
+    await page.waitForSelector('#cpb-pd-composer');
+  });
+
+  await t.test('missing new-chat control keeps project text, media and unrelated draft', async t => {
+    const page = await mountBridge(t);
+    await openProject(page);
+    await page.evaluate(() => document.querySelector('aside button[onclick]').remove());
+    await page.fill('#cpb-pd-composer','未发');
+    await page.press('#cpb-pd-composer','Enter');
+    await page.getByText(/没有可用的新聊天按钮/).waitFor();
+    assert.equal(await page.inputValue('#cpb-pd-composer'),'未发');
+    assert.deepEqual(await page.evaluate(() => [window.sent,window.writes,window.originalEditor.textContent]), [0,0,'我的草稿']);
+  });
+
+  for (const scenario of ['wrong','stale','existingImage','ready']) await t.test('new chat verifies native destination: ' + scenario, async t => {
+    const page = await mountBridge(t);
+    await openProject(page);
+    await page.evaluate(scenario => {
+      const aside = document.querySelector('aside');
+      const project = document.createElement('section');
+      project.dataset.appActionSidebarProjectId = 'p1';
+      project.innerHTML = '<button aria-label="在 项目一 中开始新聊天"></button>';
+      aside.appendChild(project);
+      project.firstChild.onclick = () => {
+        aside.__reactFiber$test.memoizedProps.value.router.state.location.pathname = '/';
+        const tb = window.originalEditor;
+        tb.innerHTML = '<br>';
+        const attachment = tb.closest('form').querySelector('[aria-label="移除附件"]');
+        if (scenario === 'existingImage') attachment.ariaLabel = '移除图片';
+        else attachment.remove();
+        tb.parentElement.__reactFiber$test.memoizedProps.isHomeLayout = scenario !== 'stale';
+        tb.parentElement.__reactFiber$test.memoizedProps.selectedProject = {projectId:scenario === 'wrong' ? 'p10' : 'p1'};
+        tb.parentElement.__reactFiber$test.memoizedProps.composerController.setText = text => {
+          window.writes++;
+          tb.textContent = text;
+        };
+      };
+    },scenario);
+    const wrong = scenario !== 'ready';
+    await page.fill('#cpb-pd-composer','test');
+    await page.press('#cpb-pd-composer','Enter');
+    if (scenario === 'existingImage') await page.getByText(/已有草稿或附件/).waitFor();
+    else if (wrong) await page.getByText(/未能确认新聊天/).waitFor();
+    else await page.waitForFunction(()=> window.sent === 1);
+    assert.deepEqual(await page.evaluate(()=> [window.sent,window.writes]),wrong?[0,0]:[1,1]);
+  });
+
+  await t.test('busy reader keeps pasted image and message on rejection', async t => {
+    const page = await mountBridge(t,{pending:true});
+    await page.click('[data-cpb-recent="local"]');
+    const input = page.locator('#cpb-followup-input');
+    await input.fill('等一下');
+    await input.evaluate(el=>{
+      const dt = new DataTransfer();
+      dt.items.add(new File(['xyz'],'one.png',{type:'image/png'}));
+      el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:dt}));
+    });
+    await page.waitForSelector('.cpb-nc-media-chip');
+    await input.press('Enter');
+    await page.getByText(/请等待当前对话/).waitFor();
+    assert.equal(await page.locator('.cpb-nc-media-chip').count(),1);
+    assert.equal(await input.inputValue(),'等一下');
+  });
+
+  await t.test('default settings leave native disclosures alone', async t => {
+    const page = await mountBridge(t);
+    const clicks = await page.evaluate(async ()=>{
+      let clicks = 0;
+      const turn = document.createElement('div');
+      turn.dataset.turnTranscript='collapsed';
+      turn.innerHTML='<button data-turn-disclosure-button aria-expanded="false"></button>';
+      turn.firstChild.onclick=()=>clicks++;
+      document.body.appendChild(turn);
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      return clicks;
+    });
+    assert.equal(clicks,0);
+  });
 
   await t.test('project follows live sidebar rename by thread ID while preserving the draft', async t => {
     const page = await mountBridge(t);
@@ -282,7 +401,7 @@ test('injected conversation reader', {
   });
 
   await t.test('past memory feedback never replaces an answer or hides real user text', async t => {
-    const page = await mountBridge(t);
+    const page = await mountBridge(t, {preferences:{expandTurns:true,hideMemoryFeedback:true}});
     await page.evaluate(() => {
       document.body.insertAdjacentHTML('beforeend', `<div data-content-search-turn-key="turn">
         <div data-turn-transcript="collapsed">

@@ -92,6 +92,7 @@ test('linked threads fold under their original title and legacy matching stays i
   const before = fs.readFileSync(file, 'utf8');
   const rows = recent().conversations;
   assert.deepEqual(rows.map((c) => [c.id, c.linkedCodexIds]), [['b', ['linked']], ['a', ['legacy']]]);
+  assert.deepEqual(rows.map((c) => c.primaryCodexId), ['linked', 'legacy']);
   assert.equal(rows[0].updatedAtMs, Date.parse('2025-01-04'));
   assert.equal(rows[0].title, '同名对话');
   assert.equal(fs.readFileSync(file, 'utf8'), before);

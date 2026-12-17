@@ -2,7 +2,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '2.2.3';
+  const VERSION = '2.3.0';
   const GEN_ID = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   if (typeof window.__codexBridgeCleanup === 'function') {
     try { window.__codexBridgeCleanup(); } catch {}
@@ -153,35 +153,29 @@
     return m ? m[1] : '';
   }
 
-  async function navigateToCodexThread(codexId) {
-    const safeId = String(codexId || '').trim();
-    if (!safeId) return false;
+  // Navigating to an existing chat must not depend on an active or empty
+  // composer. Codex owns the entire conversation, including in-progress turns.
+  async function navigateToCodexThread(id) {
+    if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(id)) return false;
     const router = findCodexRouter();
-    if (router && getActiveCodexThreadIdFromRouter() !== safeId) {
+    if (router) {
+      if (getActiveCodexThreadIdFromRouter() === id) return true;
       try {
-        await router.navigate(`/local/${safeId}`);
+        await router.navigate(`/local/${id}`);
+        // Some desktop versions commit the route after navigate() resolves.
+        for (let i = 0; i < 12; i++) {
+          if (getActiveCodexThreadIdFromRouter() === id) return true;
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        return getActiveCodexThreadIdFromRouter() === id;
       } catch { return false; }
-    } else if (!router) {
-      if (state.open) return false;
-      const rowBtn = document.querySelector(
-        `[data-sidebar-archive-thread-id="${CSS.escape(safeId)}"] button[data-interactive-row-button="true"]`
-      );
-      if (rowBtn) rowBtn.click();
     }
-    // A route can change before React replaces the old thread's editor.
-    let previous;
-    for (let i = 0; i < 20; i++) {
-      await new Promise((r) => setTimeout(r, 120));
-      const { tb, cc } = findVisibleNativeComposer();
-      if (!isThreadEditor(safeId, tb, cc)) {
-        previous = null;
-        continue;
-      }
-      const text = composerText(tb, cc);
-      if (previous?.tb === tb && previous.cc === cc && previous.text === text) return true;
-      previous = { tb, cc, text };
-    }
-    return false;
+    const row = findSidebarAside()?.querySelector(
+      `[data-sidebar-archive-thread-id="${id}"] button[data-interactive-row-button="true"], a[href="/local/${id}"]`
+    );
+    if (!row || row.matches(':disabled,[aria-disabled="true"]')) return false;
+    row.click();
+    return true;
   }
 
   function findNativeComposerControls() {
@@ -823,7 +817,10 @@
       color: var(--cpb-ink);
       font-weight: 500;
     }
+    .cpb-chat-entry { display: flex; align-items: center; gap: 6px; }
+    .cpb-chat-entry [data-cpb-history] { flex-shrink: 0; }
     .cpb-chat-row {
+      min-width: 0;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -861,11 +858,7 @@
     .cpb-pending-row {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 10px 14px;
-      border-radius: 12px;
-      background: var(--cpb-card);
+      gap: 4px;
       color: var(--cpb-muted);
       font-size: 13px;
     }
@@ -1027,8 +1020,8 @@
       white-space: normal;
     }
     .cpb-msg-user {
-      background: #F3F3F0;
-      color: var(--cpb-ink);
+      background: #e7f2ff;
+      color: #123458;
       align-self: flex-end;
       max-width: 78%;
       padding: 10px 16px;
@@ -1036,7 +1029,8 @@
       border: none;
     }
     #cpb-projects-view.cpb-dark .cpb-msg-user {
-      background: #2C2C2A;
+      background: #193654;
+      color: #e7f2ff;
     }
     .cpb-msg-agent {
       background: transparent;
@@ -1294,25 +1288,52 @@
   }
   onCleanup(clearRecentRows);
 
-  function openRecentConversation(row) {
-    if (state.open && state.level === 'reader' && state.activeConv?.source === row.source &&
-        state.activeConv.id === row.id) {
-      scrollReaderToLatest();
-      return;
+  let openRequest = 0;
+  async function openConversation(row, { recent = false, history = false } = {}) {
+    const request = ++openRequest;
+    readerRequest++;
+    try {
+      let target = row.source === 'codex' ? row.id : row.primaryCodexId;
+      if (!history && (target || row.linked || row.linkedCodexIds?.length || row.source === 'codex')) {
+        // Older daemons omit the primary ID in Recents. A legacy conversation
+        // may have several links, so never pick the first ID by position.
+        if (!target && row.source === 'antigravity') {
+          const data = await rpc('listConversations', { dirPath: row.dirPath });
+          if (request !== openRequest) return;
+          target = data.conversations.find((c) => c.source === row.source && c.id === row.id)?.primaryCodexId;
+          if (!target) {
+            const conv = await rpc('readConversation', { source: row.source, id: row.id });
+            if (request !== openRequest) return;
+            if (conv.source === row.source && conv.id === row.id) target = conv.primaryCodexId;
+          }
+        }
+        const opened = await navigateToCodexThread(target);
+        if (request !== openRequest) return;
+        if (!opened) throw new Error('无法打开原 Codex 对话，请在侧栏中检查该对话');
+        closeProjectsView();
+        return;
+      }
+      if (state.open && state.level === 'reader' && state.activeConv?.source === row.source &&
+          state.activeConv.id === row.id) {
+        scrollReaderToLatest();
+        return;
+      }
+      if (recent) {
+        state.open = true;
+        state.activeDir = row.dirPath;
+        state.editingInst = false;
+        state.context = null;
+        state.conversations = [];
+        if (!state.projects.some((p) => p.dirPath === row.dirPath)) {
+          state.projects.push({ dirPath: row.dirPath, name: row.projectName });
+        }
+        viewEl.setAttribute('data-open', 'true');
+        loadProjectDetail(row.dirPath, { silent: true }).catch(() => {});
+      }
+      await loadConversationReader(row.source, row.id, { history });
+    } catch (err) {
+      if (request === openRequest) showToast(err.message);
     }
-    state.open = true;
-    state.activeDir = row.dirPath;
-    state.editingInst = false;
-    state.context = null;
-    state.conversations = [];
-    if (!state.projects.some((p) => p.dirPath === row.dirPath)) {
-      state.projects.push({ dirPath: row.dirPath, name: row.projectName });
-    }
-    viewEl.setAttribute('data-open', 'true');
-    // The project list resolves legacy links before we read a paired conversation.
-    const detail = loadProjectDetail(row.dirPath, { silent: true }).catch(() => {});
-    loadConversationReader(row.source, row.id, { ready: row.linkedCodexIds.length ? detail : null })
-      .catch((err) => showToast(err.message));
   }
 
   function syncRecentRows() {
@@ -1381,7 +1402,7 @@
       btn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        openRecentConversation(row);
+        openConversation(row, { recent: true });
       });
       const before = native.find((n) => !folded.has(n.id) && n.time < row.updatedAtMs);
       if (fallback) fallback.appendChild(btn);
@@ -1395,9 +1416,13 @@
   }
 
   function updateRecentSelection() {
+    const active = !state.open && getActiveCodexThreadIdFromRouter();
     for (const btn of document.querySelectorAll('[data-cpb-recent]')) {
-      const selected = state.open && state.level === 'reader' &&
-        state.activeConv?.id === btn.dataset.cpbRecent && state.activeConv.source === btn.dataset.source;
+      const row = recentData.conversations.find((r) => r.id === btn.dataset.cpbRecent && r.source === btn.dataset.source);
+      if (!row) continue;
+      const selected = state.open
+        ? state.level === 'reader' && state.activeConv?.id === row.id && state.activeConv.source === row.source
+        : active && (row.source === 'codex' ? row.id === active : row.linkedCodexIds.includes(active));
       btn.setAttribute('aria-current', selected ? 'page' : 'false');
     }
   }
@@ -1418,7 +1443,7 @@
   // Clicking any OTHER sidebar item closes our projects overlay seamlessly
   const onDocClick = (e) => {
     const aside = findSidebarAside();
-    if (!state.open || !aside) return;
+    if (!aside) return;
     if (aside.contains(e.target) && !e.target.closest('#cpb-sidebar-proj-btn, [data-cpb-recent]')) {
       closeProjectsView();
     }
@@ -1426,34 +1451,7 @@
   document.addEventListener('click', onDocClick, true);
   onCleanup(() => document.removeEventListener('click', onDocClick, true));
 
-  // ------------------------------------------------------------------ Dispatch Message into Native Codex Composer
-  function isThreadEditor(threadId, tb, cc) {
-    const owner = tb?.closest('[data-thread-id]')?.dataset.threadId;
-    return tb?.isConnected && getActiveCodexThreadIdFromRouter() === threadId &&
-      (!owner || owner === threadId) && (!cc?.view?.dom || cc.view.dom === tb);
-  }
-
-  // Placeholder widgets live outside the editor document.
-  function composerText(tb, cc) {
-    const doc = cc?.view?.state?.doc || tb.pmViewDesc?.node;
-    if (typeof doc?.textBetween === 'function' && doc.content) {
-      return doc.textBetween(0, doc.content.size, '\n', (node) =>
-        /^(hard_break|hardBreak)$/.test(node.type.name) ? '\n' : '\uFFFC');
-    }
-    if (typeof doc?.textContent === 'string') return doc.textContent;
-    const widgets = '.ProseMirror-widget, [contenteditable="false"][aria-hidden="true"]';
-    if (tb.querySelector(widgets)) {
-      const copy = tb.cloneNode(true);
-      copy.querySelectorAll(widgets).forEach((node) => node.remove());
-      if (!comparableText(copy.textContent)) return '';
-    }
-    return tb.innerText;
-  }
-
-  function comparableText(text) {
-    return text.replace(/[\u200B\uFEFF]/g, '').replace(/\u00A0/g, ' ').replace(/\r\n?/g, '\n').trim();
-  }
-
+  // ------------------------------------------------------------------ Explicit new project chat
   function writeComposerText(tb, cc, text) {
     if (typeof cc?.setText === 'function') {
       cc.setText(text);
@@ -1471,8 +1469,7 @@
     }
   }
 
-  // While a native draft is displaced, retain a recovery copy for this tab and
-  // thread. A route change or an intervening edit must never receive a restore.
+  // Earlier versions might have left a displaced draft in this tab.
   function draftKey(threadId) {
     return `cpb:native-drafts:${threadId}`;
   }
@@ -1492,210 +1489,102 @@
     else sessionStorage.removeItem(draftKey(threadId));
   }
 
-  function syncDraftRecovery() {
+  function syncDraftRecovery(threadId) {
     const button = viewEl.querySelector('#cpb-recover-draft');
     if (!button) return;
-    const threadId = state.activeConv?.primaryCodexId;
-    button.hidden = !threadId || sending.has('native') || !savedDrafts(threadId).length;
-    button.onclick = () => {
-      const input = viewEl.querySelector('#cpb-followup-input');
-      if (!input || sending.has('native') || state.activeConv?.primaryCodexId !== threadId) return;
-      if (input.value) return showToast('请先留空项目输入框，再取回草稿');
+    button.hidden = !savedDrafts(threadId).length;
+    button.onclick = async () => {
       const drafts = savedDrafts(threadId);
       if (!drafts.length) return;
-      input.value = drafts.pop();
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.focus();
-      storeDrafts(threadId, drafts);
-      syncDraftRecovery();
+      try {
+        await navigator.clipboard.writeText(drafts.at(-1));
+        storeDrafts(threadId, drafts.slice(0, -1));
+        button.hidden = drafts.length === 1;
+        showToast('已复制旧版暂存的草稿');
+      } catch { showToast('无法复制，草稿仍保留在当前标签页'); }
     };
   }
 
-  // A submitted prompt can linger after its reply. An edit (even retyping
-  // the same words) or a different ProseMirror document means it's a draft.
-  const nativeSubmissions = new WeakMap();
-  function forgetSubmission(event) {
-    nativeSubmissions.delete(event.target.closest?.('.ProseMirror'));
-  }
-  document.addEventListener('input', forgetSubmission, true);
-  onCleanup(() => document.removeEventListener('input', forgetSubmission, true));
-
-  async function dispatchToCodexChat(projectName, text, opts = {}) {
+  async function startProjectChat(projectName, text) {
     const clean = String(text || '').trim();
     if (!clean) return { ok: false };
-    const { targetCodexId, newChat = false, stillHere, turn } = opts;
-
     const aside = findSidebarAside();
-    if (!newChat) {
-      if (!targetCodexId || !(await navigateToCodexThread(targetCodexId))) {
-        throw new Error('未能定位原 Codex 对话，已停止发送');
+    closeProjectsView();
+    let startedInProject = false;
+    if (projectName && aside) {
+      const directBtn = Array.from(aside.querySelectorAll('button[aria-label]')).find((b) => {
+        const lbl = b.getAttribute('aria-label') || '';
+        return lbl === `在 ${projectName} 中开始新聊天` || lbl === `Start new chat in ${projectName}`;
+      });
+      if (directBtn) {
+        directBtn.click();
+        startedInProject = true;
+        await new Promise((r) => setTimeout(r, 280));
       }
-    } else {
-      // Only the explicit project-level new chat action may reach this branch.
-      closeProjectsView();
-      let startedInProject = false;
-      if (projectName && aside) {
-        const directBtn = Array.from(aside.querySelectorAll('button[aria-label]')).find((b) => {
-          const lbl = b.getAttribute('aria-label') || '';
-          return lbl === `在 ${projectName} 中开始新聊天` || lbl === `Start new chat in ${projectName}`;
+    }
+    if (!startedInProject) {
+      if (aside) {
+        const newChatBtn = Array.from(aside.querySelectorAll('button')).find((b) => {
+          const t = (b.textContent || '').trim();
+          return t === '新聊天' || t === 'New chat' || t === 'New thread';
         });
-        if (directBtn) {
-          directBtn.click();
-          startedInProject = true;
-          await new Promise((r) => setTimeout(r, 280));
-        }
+        if (newChatBtn) newChatBtn.click();
       }
-      if (!startedInProject) {
-        if (aside) {
-          const newChatBtn = Array.from(aside.querySelectorAll('button')).find((b) => {
-            const t = (b.textContent || '').trim();
-            return t === '新聊天' || t === 'New chat' || t === 'New thread';
+      await new Promise((r) => setTimeout(r, 260));
+      if (projectName) {
+        const pickerBtn = Array.from(document.querySelectorAll('button')).find((b) => {
+          if (viewEl.contains(b) || aside?.contains(b)) return false;
+          const lbl = (b.getAttribute('aria-label') || '').trim();
+          const t = (b.textContent || '').trim();
+          return lbl === '选择项目' || lbl === 'Select project' || t === '选择项目' || t === 'Select project' || t === 'Choose project';
+        });
+        if (pickerBtn) {
+          pickerBtn.click();
+          await new Promise((r) => setTimeout(r, 260));
+          const opt = Array.from(document.querySelectorAll('[role="listbox"] [role="option"], [role="option"], [role="menuitem"]')).find((el) => {
+            if (viewEl.contains(el) || aside?.contains(el)) return false;
+            const t = (el.textContent || '').trim();
+            return t === projectName || t.startsWith(projectName + '\n') || t.includes(projectName);
           });
-          if (newChatBtn) newChatBtn.click();
-        }
-        await new Promise((r) => setTimeout(r, 260));
-        if (projectName) {
-          const pickerBtn = Array.from(document.querySelectorAll('button')).find((b) => {
-            if (viewEl.contains(b) || aside?.contains(b)) return false;
-            const lbl = (b.getAttribute('aria-label') || '').trim();
-            const t = (b.textContent || '').trim();
-            return lbl === '选择项目' || lbl === 'Select project' || t === '选择项目' || t === 'Select project' || t === 'Choose project';
-          });
-          if (pickerBtn) {
-            pickerBtn.click();
-            await new Promise((r) => setTimeout(r, 260));
-            const opt = Array.from(document.querySelectorAll('[role="listbox"] [role="option"], [role="option"], [role="menuitem"]')).find((el) => {
-              if (viewEl.contains(el) || aside?.contains(el)) return false;
-              const t = (el.textContent || '').trim();
-              return t === projectName || t.startsWith(projectName + '\n') || t.includes(projectName);
-            });
-            if (opt) {
-              opt.click();
-              await new Promise((r) => setTimeout(r, 200));
-            } else {
-              document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-            }
+          if (opt) {
+            opt.click();
+            await new Promise((r) => setTimeout(r, 200));
+          } else {
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
           }
         }
       }
     }
 
-    // Fill Codex's ACTIVE visible ProseMirror via official composerController.setText (works even behind overlay!)
+    // Only an explicit new chat from the project page uses the native composer here.
     let { tb, cc, scope } = findVisibleNativeComposer();
     if (!tb) {
       await new Promise((r) => setTimeout(r, 260));
       ({ tb, cc, scope } = findVisibleNativeComposer());
     }
-    const sameEditor = () => {
-      const active = findVisibleNativeComposer();
-      return active.tb === tb && active.cc === cc && isThreadEditor(targetCodexId, tb, cc);
-    };
-    const checkTarget = () => {
-      if (!newChat && (!sameEditor() || !stillHere())) {
-        throw new Error('原对话或输入框已切换，已停止发送');
-      }
-    };
-    checkTarget();
     if (!tb || viewEl.contains(tb)) {
       try { await navigator.clipboard.writeText(clean); } catch {}
       showToast('已复制消息到剪贴板，按 ⌘V 粘贴发送');
       return { ok: false };
     }
 
-    const read = () => composerText(tb, cc);
-    const previous = nativeSubmissions.get(tb);
-    const residual = !newChat && previous?.threadId === targetCodexId &&
-      previous.turn?.answered && previous.doc === cc?.view?.state?.doc && previous.text === read();
-    const original = newChat || residual ? '' : read();
-    const originalDoc = residual ? null : cc?.view?.state?.doc;
-    const expected = comparableText(clean);
-    const matchesPrompt = () => comparableText(read()) === expected;
-    const preserve = Boolean(comparableText(original)) && comparableText(original) !== expected;
-    const hasAttachment = () => tb.closest('form')?.querySelector(
-      '[data-attachment], [aria-label^="移除附件"], [aria-label^="删除附件"], [aria-label^="Remove attachment" i]'
-    ) || tb.querySelector('img:not(.ProseMirror-separator), [data-attachment]');
-
-    if (!newChat && (original.includes('\uFFFC') || hasAttachment())) {
-      throw new Error('原生输入框含附件或引用，请先在原生视图处理，避免误发');
+    writeComposerText(tb, cc, clean);
+    await new Promise((r) => setTimeout(r, 200));
+    const buttons = Array.from((tb.closest('form') || scope || document).querySelectorAll('button'));
+    const sendBtn = buttons.find((b) => {
+      if (!b.getClientRects().length || viewEl.contains(b) || aside?.contains(b)) return false;
+      const lbl = (b.getAttribute('aria-label') || '').trim();
+      return ['发送', '发送消息', '提交', 'Send', 'Send message', 'Submit'].includes(lbl);
+    });
+    if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') {
+      sendBtn.click();
+    } else if (typeof cc?.requestSubmitWhenReady === 'function') {
+      cc.requestSubmitWhenReady();
+    } else {
+      tb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
     }
-    if (preserve) {
-      const drafts = savedDrafts(targetCodexId);
-      try {
-        storeDrafts(targetCodexId, [...drafts, original]);
-      } catch {
-        throw new Error('无法暂存原生草稿，已保留原文并停止发送');
-      }
-    }
-
-    let submitted = false;
-    try {
-      nativeSubmissions.delete(tb);
-      writeComposerText(tb, cc, clean);
-      // The button can still be disabled as the previous turn finishes.
-      // Wait for readiness, never retry a click or submit changed content.
-      let sendBtn;
-      for (let attempt = 0; ; attempt++) {
-        await new Promise((r) => setTimeout(r, attempt ? 75 : 200));
-        checkTarget();
-        if (!newChat && (!expected || !matchesPrompt() || hasAttachment())) {
-          throw new Error('原生输入内容已变化，已停止发送');
-        }
-        const buttons = Array.from((tb.closest('form') || scope || document).querySelectorAll('button'));
-        sendBtn = buttons.find((b) => {
-          if (!b.getClientRects().length || viewEl.contains(b) || aside?.contains(b)) return false;
-          const lbl = (b.getAttribute('aria-label') || '').trim();
-          return ['发送', '发送消息', '提交', 'Send', 'Send message', 'Submit'].includes(lbl);
-        });
-        if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') break;
-        if (newChat || attempt >= 20) {
-          if (!newChat && (sendBtn || typeof cc?.requestSubmitWhenReady !== 'function')) {
-            throw new Error('原生对话尚未就绪，请稍后再试');
-          }
-          sendBtn = null;
-          break;
-        }
-      }
-      if (!newChat && !preserve) {
-        nativeSubmissions.set(tb, { threadId: targetCodexId, turn, doc: cc?.view?.state?.doc, text: read() });
-      }
-      if (sendBtn) {
-        sendBtn.click();
-      } else if (typeof cc?.requestSubmitWhenReady === 'function') {
-        cc.requestSubmitWhenReady();
-      } else {
-        tb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
-      }
-      submitted = true;
-    } finally {
-      // Only roll back our own edit. Never overwrite a new draft or restore
-      // before Codex consumes the prompt, even if the send button was clicked.
-      if (preserve || (!submitted && !newChat)) {
-        try {
-          for (let i = 0; submitted && i < 60 && sameEditor() && matchesPrompt(); i++) {
-            await new Promise((r) => setTimeout(r, 50));
-          }
-          if (sameEditor() && !hasAttachment() && (!comparableText(read()) || (!submitted && matchesPrompt()))) {
-            const view = cc?.view;
-            if (originalDoc?.content && view?.dispatch && view.state.tr) {
-              view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, originalDoc.content)
-                .setMeta('addToHistory', false));
-            } else {
-              writeComposerText(tb, cc, original);
-            }
-          }
-          if (preserve && sameEditor() && read() === original) {
-            const drafts = savedDrafts(targetCodexId);
-            if (drafts.at(-1) === original) storeDrafts(targetCodexId, drafts.slice(0, -1));
-          }
-        } catch {
-          // A failed restore must not turn a submitted message into a retry.
-          if (preserve) showToast('原生草稿已暂存，可在项目中取回');
-        }
-      }
-    }
-
     setTimeout(refreshRecents, 500);
-    if (newChat) showToast(`已发送到 Codex 对话（项目：${projectName}）`);
+    showToast(`已发送到 Codex 对话（项目：${projectName}）`);
     return { ok: true };
   }
 
@@ -1725,9 +1614,10 @@
       rpc('listConversations', { dirPath }),
     ]);
     if (state.activeDir !== dirPath) return;
-    const prevSig = state.conversations.map((c) => `${c.source}:${c.id}:${c.updatedAtMs}`).join('|');
+    const signature = (c) => `${c.source}:${c.id}:${c.primaryCodexId}:${c.updatedAtMs}`;
+    const prevSig = state.conversations.map(signature).join('|');
     const nextConvs = convRes.conversations || [];
-    const nextSig = nextConvs.map((c) => `${c.source}:${c.id}:${c.updatedAtMs}`).join('|');
+    const nextSig = nextConvs.map(signature).join('|');
     const ctxChanged = !state.context || state.context.raw !== ctx.raw || (state.context.files?.length !== ctx.files?.length);
     state.context = ctx;
     state.conversations = nextConvs;
@@ -1736,12 +1626,6 @@
     if (state.level === 'detail' && (!silent || (!composerFocused && changed))) {
       render();
     }
-  }
-
-  function pendingQuestionIndex(messages, turn) {
-    if (!turn || turn.local) return -1;
-    return messages.findIndex((msg, i) => i >= turn.baseMsgCount && msg.origin === 'codex' &&
-      msg.role === 'user' && comparableText(msg.text) === comparableText(turn.text));
   }
 
   function renderMessageBubblesHtml(msgs, isAgy, pendingTurn = null) {
@@ -1766,13 +1650,8 @@
       })
       .join('');
     if (pendingTurn) {
-      if (pendingQuestionIndex(list, pendingTurn) < 0) {
-        html += `<div class="cpb-msg-bubble cpb-msg-user"><div class="cpb-msg-body">${renderLightweightMarkdown(pendingTurn.text)}</div></div>`;
-      }
-      html += `<div class="cpb-pending-row">
-        <span><span class="cpb-pending-dot"></span>正在原对话中由 Codex 回复，完成后自动呈现在下方…</span>
-        ${pendingTurn.local ? '' : '<button type="button" class="cpb-pill-btn" data-cpb-peek-native="1" style="height:26px;font-size:12px;">切到原生视图看过程</button>'}
-      </div>`;
+      html += `<div class="cpb-msg-bubble cpb-msg-user"><div class="cpb-msg-body">${renderLightweightMarkdown(pendingTurn.text)}</div></div>
+        <div class="cpb-pending-row" role="status"><span class="cpb-pending-dot"></span>正在回复…</div>`;
     }
     return html;
   }
@@ -1912,16 +1791,8 @@
     });
   }
 
-  let pendingReplyTimer = 0;
   let readerRequest = 0;
   const sending = new Set();
-  function clearPendingReplyWatch() {
-    if (pendingReplyTimer) {
-      clearInterval(pendingReplyTimer);
-      pendingReplyTimer = 0;
-    }
-  }
-  onCleanup(clearPendingReplyWatch);
 
   function scrollReaderToLatest() {
     const scroll = viewEl.querySelector('.cpb-reader-shell')?.parentElement;
@@ -1943,36 +1814,31 @@
     scroll.scrollTop = follow ? scroll.scrollHeight : top;
   }
 
-  async function loadConversationReader(source, id, { silent = false, ready = null } = {}) {
+  async function loadConversationReader(source, id, { silent = false, history = false } = {}) {
     if (!silent) {
-      clearPendingReplyWatch();
       state.pendingTurn = null;
       state.level = 'reader';
       state.activeConv = { source, id, title: '加载中…', messages: [], loading: true };
       render();
     }
     const request = ++readerRequest;
-    if (ready) await ready;
     const data = await rpc('readConversation', { source, id });
-    if (request !== readerRequest || state.level !== 'reader' || state.activeConv?.id !== id) return;
+    if (request !== readerRequest || !state.open || state.level !== 'reader' || state.activeConv?.id !== id) return;
+    if (!silent && !history && data.primaryCodexId) {
+      // A link appeared since the last sidebar snapshot.
+      state.level = 'detail';
+      renderDetail();
+      return openConversation(data);
+    }
     const prevPending = state.pendingTurn;
     const prevTarget = state.activeConv?.primaryCodexId;
+    // Don't unmount an unsent local draft if a link appears during a refresh.
+    if (silent && !prevTarget && data.primaryCodexId && viewEl.querySelector('#cpb-followup-input')?.value) return;
     const prev = state.activeConv?.messages || [];
     const changed = prev.length !== data.messages.length ||
       prev.some((msg, i) => msg.text !== data.messages[i].text || msg.role !== data.messages[i].role);
-    state.activeConv = { ...data, loading: false };
-    // Clear optimistic pending indicator once the new Codex assistant reply lands in DB
-    if (data.dispatchPlan?.mode === 'in_place') {
-      state.pendingTurn = data.pendingContinuation ? { ...data.pendingContinuation, local: true } : null;
-    } else if (state.pendingTurn) {
-      const question = pendingQuestionIndex(data.messages, state.pendingTurn);
-      if (question >= 0 && data.messages.some((m, i) =>
-        i > question && m.origin === 'codex' && m.role === 'assistant')) {
-        state.pendingTurn.answered = true;
-        state.pendingTurn = null;
-        clearPendingReplyWatch();
-      }
-    }
+    state.activeConv = { ...data, history: silent ? state.activeConv.history : history, loading: false };
+    state.pendingTurn = data.pendingContinuation || null;
     if (!silent || prevTarget !== data.primaryCodexId) {
       if (state.open) renderReader({ showLatest: !silent });
     } else if (changed || prevPending?.text !== state.pendingTurn?.text) {
@@ -1981,6 +1847,7 @@
   }
 
   function openProjectsGrid() {
+    openRequest++;
     syncTheme();
     syncSidebarGeometry();
     state.open = true;
@@ -1992,6 +1859,8 @@
   }
 
   function closeProjectsView() {
+    openRequest++;
+    readerRequest++;
     state.open = false;
     updateRecentSelection();
     viewEl.setAttribute('data-open', 'false');
@@ -2002,6 +1871,7 @@
   // Real-time background sync refresh while Projects view is open (picks up new Antigravity & Codex Q&A within seconds)
   const autoRefreshTimer = setInterval(() => {
     refreshRecents();
+    if (!state.open && !document.hidden) updateRecentSelection();
     if (!state.open || document.hidden) return;
     if (state.level === 'grid') {
       loadProjectsList({ silent: true }).catch(() => {});
@@ -2140,13 +2010,15 @@
           .map((c) => {
             const cls = c.linked ? 'cpb-src-dual' : c.source === 'antigravity' ? 'cpb-src-agy' : 'cpb-src-codex';
             const lbl = c.linked ? '双端' : c.source === 'antigravity' ? '反重力' : 'Codex';
-            return `<button type="button" class="cpb-chat-row" data-cpb-conv-src="${escapeHtml(c.source)}" data-cpb-conv-id="${escapeHtml(c.id)}">
+            return `<div class="cpb-chat-entry"><button type="button" class="cpb-chat-row" data-cpb-conv-src="${escapeHtml(c.source)}" data-cpb-conv-id="${escapeHtml(c.id)}">
               <span class="cpb-chat-main">
                 <span class="cpb-src-tag ${cls}">${lbl}</span>
                 <span class="cpb-chat-title">${escapeHtml(c.title)}</span>
               </span>
               <span class="cpb-chat-time">${escapeHtml(formatTimeAgo(c.updatedAtMs))}</span>
-            </button>`;
+            </button>
+            ${c.linked ? '<button type="button" class="cpb-filter-btn" data-cpb-history>合并记录</button>' : ''}
+            </div>`;
           })
           .join('')
       : `<div class="cpb-muted-note" style="padding:20px 6px;">这个项目下还没有历史对话，在上方输入内容即可直接开始。</div>`;
@@ -2298,7 +2170,7 @@
     };
     wireNativeComposer(viewEl.querySelector('[data-cpb-nc-root]'), {
       inputId: 'cpb-pd-composer',
-      onSubmit: (text) => dispatchToCodexChat(proj.name, text, { newChat: true }),
+      onSubmit: (text) => startProjectChat(proj.name, text),
       onAddFile: triggerAddFiles,
       onOpenFolder: () => rpc('openPath', { targetPath: proj.dirPath }).catch(() => {}),
     });
@@ -2361,12 +2233,11 @@
       });
     });
 
-    viewEl.querySelectorAll('[data-cpb-conv-id]').forEach((row) => {
-      row.addEventListener('click', () => {
-        loadConversationReader(row.getAttribute('data-cpb-conv-src'), row.getAttribute('data-cpb-conv-id')).catch((err) =>
-          showToast(err.message)
-        );
-      });
+    viewEl.querySelectorAll('[data-cpb-conv-id]').forEach((row, index) => {
+      const conv = filteredConvs[index];
+      row.addEventListener('click', () => openConversation(conv));
+      row.parentElement.querySelector('[data-cpb-history]')?.addEventListener('click', () =>
+        openConversation(conv, { history: true }));
     });
   }
 
@@ -2387,6 +2258,8 @@
       ? `<div class="cpb-muted-note" style="padding:36px 0;text-align:center;">正在实时同步对话内容…</div>`
       : renderMessageBubblesHtml(msgs, isAgy, state.pendingTurn);
 
+    const local = !conv.loading && !conv.history && conv.source === 'antigravity' &&
+      !conv.primaryCodexId && conv.dispatchPlan?.mode === 'in_place';
     const prevFollow = conv.loading ? '' : viewEl.querySelector('#cpb-followup-input')?.value || '';
 
     viewEl.innerHTML = `
@@ -2400,55 +2273,43 @@
           <span class="cpb-crumb-cur">${escapeHtml(conv.title || '历史对话')}</span>
         </nav>
         <div style="display:flex;gap:8px;">
-          <button hidden type="button" class="cpb-pill-btn" id="cpb-recover-draft" style="height:30px;font-size:12px;">取回原生草稿</button>
-          ${conv.primaryCodexId ? `<button type="button" class="cpb-pill-btn" id="cpb-r-native" style="height:30px;font-size:12px;">切到原生视图</button>` : ''}
+          <button hidden type="button" class="cpb-pill-btn" id="cpb-recover-draft" style="height:30px;font-size:12px;">复制暂存草稿</button>
+          ${conv.primaryCodexId ? `<button type="button" class="cpb-pill-btn" id="cpb-r-native" style="height:30px;font-size:12px;">打开 Codex</button>` : ''}
           <button type="button" class="cpb-pill-btn" id="cpb-r-copy" style="height:30px;font-size:12px;">复制上下文</button>
         </div>
       </div>
       <div class="cpb-scroll" style="padding-top:20px;">
         <div class="cpb-reader-shell">${msgsHtml}</div>
       </div>
-      <div class="cpb-reader-footer">
+      ${local ? `<div class="cpb-reader-footer">
         <div class="cpb-reader-composer-wrap">
           ${buildNativeComposerHtml({
             inputId: 'cpb-followup-input',
             projectName: proj.name,
             projectDir: proj.dirPath,
-            placeholder: '随心输入',
-            local: conv.dispatchPlan?.mode === 'in_place',
+            placeholder: '和 Codex 一起工作',
+            local: true,
             draft: prevFollow,
             showTopTray: true,
           })}
         </div>
-      </div>
+      </div>` : ''}
     `;
 
-    syncDraftRecovery();
+    syncDraftRecovery(conv.primaryCodexId);
     viewEl.querySelector('#cpb-r-grid')?.addEventListener('click', () => {
-      clearPendingReplyWatch();
       state.pendingTurn = null;
       state.level = 'grid';
       render();
       loadProjectsList().catch(() => {});
     });
     viewEl.querySelector('#cpb-r-detail')?.addEventListener('click', () => {
-      clearPendingReplyWatch();
       state.pendingTurn = null;
       state.level = 'detail';
       renderDetail();
       loadProjectDetail(proj.dirPath, { silent: true }).catch(() => {});
     });
-    viewEl.querySelector('#cpb-r-native')?.addEventListener('click', () => {
-      const cid = conv.primaryCodexId;
-      closeProjectsView();
-      if (cid) navigateToCodexThread(cid);
-    });
-    viewEl.querySelector('.cpb-reader-shell')?.addEventListener('click', (event) => {
-      if (!event.target.closest('[data-cpb-peek-native]')) return;
-      const cid = state.activeConv?.primaryCodexId;
-      closeProjectsView();
-      if (cid) navigateToCodexThread(cid);
-    });
+    viewEl.querySelector('#cpb-r-native')?.addEventListener('click', () => openConversation(conv));
     viewEl.querySelector('#cpb-r-copy')?.addEventListener('click', async () => {
       if (!state.activeConv?.continuationPrompt) return;
       try {
@@ -2460,7 +2321,7 @@
     wireNativeComposer(viewEl.querySelector('[data-cpb-nc-root]'), {
       inputId: 'cpb-followup-input',
       onSubmit: async (followUpText) => {
-        const sendKey = conv.primaryCodexId ? 'native' : `agy:${conv.id}`;
+        const sendKey = conv.id;
         if (conv.loading || sending.has(sendKey) || state.pendingTurn) {
           showToast('请等待当前对话加载或回复完成');
           return;
@@ -2473,14 +2334,9 @@
             source: conv.source, id: conv.id, followUp: followUpText,
           });
           if (!stillHere()) return;
-          const plan = fresh.dispatchPlan;
-          if (!plan || fresh.id !== conv.id || fresh.source !== conv.source ||
-              fresh.primaryCodexId !== conv.primaryCodexId || plan.mode !== conv.dispatchPlan?.mode) {
+          if (fresh.id !== conv.id || fresh.source !== 'antigravity' ||
+              fresh.primaryCodexId || fresh.dispatchPlan?.mode !== 'in_place') {
             throw new Error('对话绑定已变化，请重新打开原对话');
-          }
-          const local = plan.mode === 'in_place';
-          if (!local && (plan.mode !== 'resume' || !plan.targetCodexId || plan.targetCodexId !== fresh.primaryCodexId)) {
-            throw new Error('无法确认原对话，已停止发送');
           }
           const inputEl = viewEl.querySelector('#cpb-followup-input');
           if (inputEl?.value.trim() === followUpText) {
@@ -2489,45 +2345,17 @@
           }
           readerRequest++;
           state.activeConv = fresh;
-          const turn = { text: followUpText, baseMsgCount: fresh.messages.length, local };
-          state.pendingTurn = turn;
+          state.pendingTurn = { text: followUpText };
           updateReaderMessages({ showLatest: true });
-
-          if (local) {
-            const response = rpc('continueAntigravity', {
-              id: conv.id, dirPath: proj.dirPath, followUp: followUpText,
-            }, 16 * 60_000);
-            refreshRecents();
-            await response.finally(() => { refreshRecents(); });
-            if (stillHere()) {
-              await loadConversationReader(conv.source, conv.id, { silent: true })
-                .catch(() => showToast('已保存回复，正在等待刷新'));
-            }
-            return;
+          const response = rpc('continueAntigravity', {
+            id: conv.id, dirPath: proj.dirPath, followUp: followUpText,
+          }, 16 * 60_000);
+          refreshRecents();
+          await response.finally(() => { refreshRecents(); });
+          if (stillHere()) {
+            await loadConversationReader(conv.source, conv.id, { silent: true })
+              .catch(() => showToast('已保存回复，正在等待刷新'));
           }
-
-          await dispatchToCodexChat(proj.name, plan.prompt, { targetCodexId: plan.targetCodexId, stillHere, turn });
-          if (plan.agyId) {
-            await rpc('recordThreadLink', {
-              agyId: plan.agyId, codexId: plan.targetCodexId, title: fresh.title,
-              dirPath: proj.dirPath, syncedAgyCount: plan.agyMsgCount,
-            }).catch(() => showToast('已提交，但未能更新同步进度'));
-          }
-          if (!stillHere() || state.pendingTurn !== turn) return;
-          clearPendingReplyWatch();
-          const startedAt = Date.now();
-          pendingReplyTimer = setInterval(() => {
-            if (!stillHere() || Date.now() - startedAt > 180000) {
-              clearPendingReplyWatch();
-              if (stillHere() && state.pendingTurn) {
-                state.pendingTurn = null;
-                updateReaderMessages();
-                showToast('暂未读到回复，请检查原生对话');
-              }
-              return;
-            }
-            loadConversationReader(conv.source, conv.id, { silent: true }).catch(() => {});
-          }, 1500);
         } catch (err) {
           if (stillHere()) {
             state.pendingTurn = null;
@@ -2541,7 +2369,6 @@
           showToast(`发送失败：${err.message}`);
         } finally {
           sending.delete(sendKey);
-          syncDraftRecovery();
         }
       },
       onAddFile: async () => {
@@ -2572,6 +2399,7 @@
     }
     if (state.open && e.key === 'Escape' && !state.editingInst) {
       if (state.level === 'reader') {
+        openRequest++;
         state.level = 'detail';
         renderDetail();
       } else if (state.level === 'detail') {

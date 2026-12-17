@@ -1,0 +1,142 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+
+// Exercise the actual injected script. The production bridge has no browser dependency.
+const require = createRequire(import.meta.url);
+let chromium;
+try { ({ chromium } = require('playwright')); } catch (err) {
+  if (err.code !== 'MODULE_NOT_FOUND') throw err;
+}
+const executablePath = [chromium?.executablePath(), '/usr/bin/chromium', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']
+  .find((file) => file && fs.existsSync(file));
+const script = fileURLToPath(new URL('../daemon/client-inject.js', import.meta.url));
+
+test('linked conversation composer', {
+  skip: !chromium || !executablePath ? 'requires Playwright and Chromium' : false,
+}, async (t) => {
+  const browser = await chromium.launch({ executablePath });
+  t.after(() => browser.close());
+
+  async function openReader(t, options = {}) {
+    const page = await browser.newPage();
+    t.after(() => page.close());
+    page.setDefaultTimeout(5000);
+    await page.route('https://bridge.test/', (route) => route.fulfill({
+      contentType: 'text/html; charset=utf-8',
+      body: `<aside style="width:240px"><button onclick="window.newChat=true">新聊天</button></aside>
+        <main><form><div><div class="ProseMirror" contenteditable="true" style="height:60px"></div></div>
+        <button type="button" aria-label="发送">发送</button></form></main>`,
+    }));
+    await page.goto('https://bridge.test/');
+    await page.evaluate((options) => {
+      const editor = document.querySelector('.ProseMirror');
+      const router = {
+        state: { location: { pathname: '/local/other' } },
+        navigate(path) { this.state.location.pathname = path; },
+      };
+      document.querySelector('aside').__reactFiber$test = { memoizedProps: { value: { router } } };
+      window.sent = [];
+      window.links = 0;
+      const doc = { textContent: options.draft || '' };
+      const controller = {
+        view: { dom: editor, state: options.domOnly ? {} : { doc } },
+        setText(text) {
+          doc.textContent = editor.textContent = text;
+          if (text === '新问题' && options.edit) setTimeout(() => this.setText('刚写的新草稿'), 50);
+          if (text === '新问题' && options.navigate) router.navigate('/local/other');
+        },
+      };
+      controller.setText(doc.textContent);
+      if (options.decoration) editor.innerHTML = '<span contenteditable="false" aria-hidden="true">随心输入</span>\u200b';
+      editor.parentElement.__reactFiber$test = { memoizedProps: { composerController: controller } };
+      const send = document.querySelector('[aria-label="发送"]');
+      if (options.lateDraft) {
+        editor.dataset.threadId = 'other';
+        setTimeout(() => {
+          editor.dataset.threadId = 'paired';
+          controller.setText(options.draft);
+        }, 500);
+      }
+      if (options.attachment) {
+        const file = document.createElement('button');
+        file.setAttribute('aria-label', '移除附件');
+        send.before(file);
+      }
+      send.disabled = !!options.disabled;
+      send.onclick = () => {
+        window.sent.push([router.state.location.pathname, doc.textContent]);
+        setTimeout(() => controller.setText(''), 100);
+      };
+      const row = { source: 'antigravity', id: 'agy', dirPath: '/project', title: '反重力改造', projectName: '项目一', linkedCodexIds: ['paired'] };
+      window.__codexBridgeSend = (raw) => {
+        const { id, action, params } = JSON.parse(raw);
+        const data = {
+          listRecentConversations: { conversations: [row], nativeTimes: {} },
+          listConversations: { conversations: [row] },
+          readContext: { files: [] },
+          readConversation: {
+            ...row, linked: true, primaryCodexId: 'paired', messages: [],
+            dispatchPlan: { mode: 'resume', targetCodexId: 'paired', agyId: row.id, prompt: params.followUp },
+          },
+        }[action];
+        if (action === 'recordThreadLink') window.links++;
+        window.__codexBridgeDeliver({ id, ok: true, data });
+      };
+    }, options);
+    await page.addScriptTag({ path: script });
+    await page.click('[data-cpb-recent="agy"]');
+    await page.waitForSelector('#cpb-r-native');
+    await page.fill('#cpb-followup-input', '新问题');
+    await page.press('#cpb-followup-input', 'Enter');
+    await page.waitForFunction(() => window.links || document.querySelector('#cpb-toast.show'));
+    assert.equal(await page.evaluate(() => !!window.newChat), false);
+    return page;
+  }
+
+  for (const [name, options] of [
+    ['empty document with visible decoration', { decoration: true }],
+    ['DOM fallback ignores placeholder and caret characters', { decoration: true, domOnly: true }],
+    ['preserves multiline text after asynchronous send', { draft: '  原生草稿\n\n第二段  ' }],
+    ['wait for thread editor to finish switching', { draft: '迟到的草稿', lateDraft: true }],
+    ['identical draft sends once without restoring the submitted question', { draft: '新问题' }],
+  ]) {
+    await t.test(name, async (t) => {
+      const page = await openReader(t, options);
+      assert.deepEqual(await page.evaluate(() => window.sent), [['/local/paired', '新问题']]);
+      const expected = options.draft && options.draft !== '新问题' ? options.draft : '';
+      await page.waitForFunction((value) => document.querySelector('.ProseMirror').textContent === value, expected);
+      assert.equal(await page.evaluate(() => window.links), 1);
+      assert.equal(await page.isVisible('#cpb-recover-draft'), false);
+      assert.equal(await page.evaluate(() => sessionStorage.getItem('cpb:native-drafts:paired')), null);
+    });
+  }
+
+  for (const [name, options, expected] of [
+    ['attachment is left untouched', { attachment: true }, '原生草稿'],
+    ['disabled send restores both inputs', { disabled: true }, '原生草稿'],
+    ['concurrent edit is never submitted or overwritten', { edit: true }, '刚写的新草稿'],
+    ['route change prevents sending and cross-thread restoration', { navigate: true }, '新问题'],
+  ]) {
+    await t.test(name, async (t) => {
+      const page = await openReader(t, { draft: '原生草稿', ...options });
+      assert.deepEqual(await page.evaluate(() => window.sent), []);
+      assert.equal(await page.evaluate(() => window.links), 0);
+      assert.equal(await page.inputValue('#cpb-followup-input'), '新问题');
+      assert.equal(await page.textContent('.ProseMirror'), expected);
+      if (options.edit || options.navigate) {
+        await page.click('#cpb-recover-draft');
+        assert.equal(await page.inputValue('#cpb-followup-input'), '新问题');
+        await page.fill('#cpb-followup-input', '');
+        await page.click('#cpb-recover-draft');
+        assert.equal(await page.inputValue('#cpb-followup-input'), '原生草稿');
+        assert.equal(await page.isVisible('#cpb-recover-draft'), false);
+        assert.equal(await page.textContent('.ProseMirror'), expected);
+      } else {
+        assert.equal(await page.isVisible('#cpb-recover-draft'), false);
+      }
+    });
+  }
+});

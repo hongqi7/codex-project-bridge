@@ -2,7 +2,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '2.2.0';
+  const VERSION = '2.2.1';
   const GEN_ID = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   if (typeof window.__codexBridgeCleanup === 'function') {
     try { window.__codexBridgeCleanup(); } catch {}
@@ -168,11 +168,18 @@
       );
       if (rowBtn) rowBtn.click();
     }
+    // A route can change before React replaces the old thread's editor.
+    let previous;
     for (let i = 0; i < 20; i++) {
       await new Promise((r) => setTimeout(r, 120));
-      const cur = getActiveCodexThreadIdFromRouter();
-      const { tb } = findVisibleNativeComposer();
-      if (cur === safeId && tb && tb.getBoundingClientRect().width > 40) return true;
+      const { tb, cc } = findVisibleNativeComposer();
+      if (!isThreadEditor(safeId, tb, cc)) {
+        previous = null;
+        continue;
+      }
+      const text = composerText(tb, cc);
+      if (previous?.tb === tb && previous.cc === cc && previous.text === text) return true;
+      previous = { tb, cc, text };
     }
     return false;
   }
@@ -430,6 +437,7 @@
       cursor: pointer;
       transition: background-color 110ms ease;
     }
+    .cpb-pill-btn[hidden] { display: none; }
     .cpb-pill-btn:hover { background: var(--cpb-card); }
     .cpb-pill-btn-dark {
       background: var(--cpb-btn-dark-bg);
@@ -1415,6 +1423,90 @@
   onCleanup(() => document.removeEventListener('click', onDocClick, true));
 
   // ------------------------------------------------------------------ Dispatch Message into Native Codex Composer
+  function isThreadEditor(threadId, tb, cc) {
+    const owner = tb?.closest('[data-thread-id]')?.dataset.threadId;
+    return tb?.isConnected && getActiveCodexThreadIdFromRouter() === threadId &&
+      (!owner || owner === threadId) && (!cc?.view?.dom || cc.view.dom === tb);
+  }
+
+  // Placeholder widgets live outside the editor document.
+  function composerText(tb, cc) {
+    const doc = cc?.view?.state?.doc || tb.pmViewDesc?.node;
+    if (typeof doc?.textBetween === 'function' && doc.content) {
+      return doc.textBetween(0, doc.content.size, '\n', (node) =>
+        /^(hard_break|hardBreak)$/.test(node.type.name) ? '\n' : '\uFFFC');
+    }
+    if (typeof doc?.textContent === 'string') return doc.textContent;
+    const widgets = '.ProseMirror-widget, [contenteditable="false"][aria-hidden="true"]';
+    if (tb.querySelector(widgets)) {
+      const copy = tb.cloneNode(true);
+      copy.querySelectorAll(widgets).forEach((node) => node.remove());
+      if (!comparableText(copy.textContent)) return '';
+    }
+    return tb.innerText;
+  }
+
+  function comparableText(text) {
+    return text.replace(/[\u200B\uFEFF]/g, '').replace(/\u00A0/g, ' ').replace(/\r\n?/g, '\n').trim();
+  }
+
+  function writeComposerText(tb, cc, text) {
+    if (typeof cc?.setText === 'function') {
+      cc.setText(text);
+      return;
+    }
+    tb.focus();
+    const sel = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(tb);
+    sel.removeAllRanges();
+    sel.addRange(range);
+    if (!document.execCommand('insertText', false, text)) {
+      tb.textContent = text;
+      tb.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
+    }
+  }
+
+  // While a native draft is displaced, retain a recovery copy for this tab and
+  // thread. A route change or an intervening edit must never receive a restore.
+  function draftKey(threadId) {
+    return `cpb:native-drafts:${threadId}`;
+  }
+
+  function savedDrafts(threadId) {
+    if (!threadId) return [];
+    try {
+      const drafts = JSON.parse(sessionStorage.getItem(draftKey(threadId)) || '[]');
+      return Array.isArray(drafts) ? drafts.filter((text) => typeof text === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function storeDrafts(threadId, drafts) {
+    if (drafts.length) sessionStorage.setItem(draftKey(threadId), JSON.stringify(drafts));
+    else sessionStorage.removeItem(draftKey(threadId));
+  }
+
+  function syncDraftRecovery() {
+    const button = viewEl.querySelector('#cpb-recover-draft');
+    if (!button) return;
+    const threadId = state.activeConv?.primaryCodexId;
+    button.hidden = !threadId || sending.has('native') || !savedDrafts(threadId).length;
+    button.onclick = () => {
+      const input = viewEl.querySelector('#cpb-followup-input');
+      if (!input || sending.has('native') || state.activeConv?.primaryCodexId !== threadId) return;
+      if (input.value) return showToast('请先留空项目输入框，再取回草稿');
+      const drafts = savedDrafts(threadId);
+      if (!drafts.length) return;
+      input.value = drafts.pop();
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.focus();
+      storeDrafts(threadId, drafts);
+      syncDraftRecovery();
+    };
+  }
+
   async function dispatchToCodexChat(projectName, text, opts = {}) {
     const clean = String(text || '').trim();
     if (!clean) return { ok: false };
@@ -1481,9 +1573,12 @@
       await new Promise((r) => setTimeout(r, 260));
       ({ tb, cc, scope } = findVisibleNativeComposer());
     }
+    const sameEditor = () => {
+      const active = findVisibleNativeComposer();
+      return active.tb === tb && active.cc === cc && isThreadEditor(targetCodexId, tb, cc);
+    };
     const checkTarget = () => {
-      if (!newChat && (getActiveCodexThreadIdFromRouter() !== targetCodexId ||
-          !tb || findVisibleNativeComposer().tb !== tb || !tb.isConnected || !stillHere())) {
+      if (!newChat && (!sameEditor() || !stillHere())) {
         throw new Error('原对话或输入框已切换，已停止发送');
       }
     };
@@ -1494,48 +1589,80 @@
       return { ok: false };
     }
 
-    const visibleText = () => tb.innerText.trim().replace(/\n+/g, '\n');
-    if (!newChat && visibleText() && visibleText() !== clean.replace(/\n+/g, '\n')) {
-      throw new Error('原生对话有未发送的草稿，请先处理草稿');
+    const read = () => composerText(tb, cc);
+    const original = newChat ? '' : read();
+    const originalDoc = cc?.view?.state?.doc;
+    const expected = comparableText(clean);
+    const matchesPrompt = () => comparableText(read()) === expected;
+    const preserve = Boolean(comparableText(original)) && comparableText(original) !== expected;
+    const hasAttachment = () => tb.closest('form')?.querySelector(
+      '[data-attachment], [aria-label^="移除附件"], [aria-label^="删除附件"], [aria-label^="Remove attachment" i]'
+    ) || tb.querySelector('img:not(.ProseMirror-separator), [data-attachment]');
+
+    if (!newChat && (original.includes('\uFFFC') || hasAttachment())) {
+      throw new Error('原生输入框含附件或引用，请先在原生视图处理，避免误发');
     }
-    if (cc && typeof cc.setText === 'function') {
-      cc.setText(clean);
-    } else {
-      tb.focus();
+    if (preserve) {
+      const drafts = savedDrafts(targetCodexId);
       try {
-        const sel = window.getSelection();
-        const range = document.createRange();
-        range.selectNodeContents(tb);
-        sel.removeAllRanges();
-        sel.addRange(range);
-        if (!document.execCommand('insertText', false, clean)) {
-          tb.textContent = clean;
-          tb.dispatchEvent(new InputEvent('input', { bubbles: true, data: clean, inputType: 'insertText' }));
-        }
+        storeDrafts(targetCodexId, [...drafts, original]);
       } catch {
-        tb.textContent = clean;
-        tb.dispatchEvent(new InputEvent('input', { bubbles: true, data: clean, inputType: 'insertText' }));
+        throw new Error('无法暂存原生草稿，已保留原文并停止发送');
       }
     }
 
-    // Wait briefly for React to swap voice button -> active Send button, then submit!
-    await new Promise((r) => setTimeout(r, 200));
-    checkTarget();
-    if (!newChat && !visibleText()) throw new Error('原生输入框未接收消息，请稍后再试');
-    const btnPool = Array.from((scope || document).querySelectorAll('button'));
-    const sendBtn = btnPool.find((b) => {
-      if (b.disabled || !b.getClientRects().length || viewEl.contains(b) || aside?.contains(b)) return false;
-      const lbl = (b.getAttribute('aria-label') || '').trim();
-      return ['发送', '发送消息', '提交', 'Send', 'Send message', 'Submit'].includes(lbl);
-    });
-    if (sendBtn) {
-      sendBtn.click();
-    } else if (cc && typeof cc.requestSubmitWhenReady === 'function') {
-      cc.requestSubmitWhenReady();
-    } else if (!newChat) {
-      throw new Error('原生对话尚未就绪，请稍后再试');
-    } else {
-      tb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+    let submitted = false;
+    try {
+      writeComposerText(tb, cc, clean);
+      // Allow React to enable Send. A delayed native draft load can replace our
+      // text here, so verify the actual message again immediately before submit.
+      await new Promise((r) => setTimeout(r, 200));
+      checkTarget();
+      if (!newChat && (!expected || !matchesPrompt() || hasAttachment())) {
+        throw new Error('原生输入内容已变化，已停止发送');
+      }
+      const buttons = Array.from((tb.closest('form') || scope || document).querySelectorAll('button'));
+      const sendBtn = buttons.find((b) => {
+        if (!b.getClientRects().length || viewEl.contains(b) || aside?.contains(b)) return false;
+        const lbl = (b.getAttribute('aria-label') || '').trim();
+        return ['发送', '发送消息', '提交', 'Send', 'Send message', 'Submit'].includes(lbl);
+      });
+      if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') {
+        sendBtn.click();
+      } else if ((newChat || !sendBtn) && typeof cc?.requestSubmitWhenReady === 'function') {
+        cc.requestSubmitWhenReady();
+      } else if (!newChat) {
+        throw new Error('原生对话尚未就绪，请稍后再试');
+      } else {
+        tb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+      }
+      submitted = true;
+    } finally {
+      // Only roll back our own edit. Never overwrite a new draft or restore
+      // before Codex consumes the prompt, even if the send button was clicked.
+      if (preserve || (!submitted && !newChat)) {
+        try {
+          for (let i = 0; submitted && i < 60 && sameEditor() && matchesPrompt(); i++) {
+            await new Promise((r) => setTimeout(r, 50));
+          }
+          if (sameEditor() && !hasAttachment() && (!comparableText(read()) || (!submitted && matchesPrompt()))) {
+            const view = cc?.view;
+            if (originalDoc?.content && view?.dispatch && view.state.tr) {
+              view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, originalDoc.content)
+                .setMeta('addToHistory', false));
+            } else {
+              writeComposerText(tb, cc, original);
+            }
+          }
+          if (preserve && sameEditor() && read() === original) {
+            const drafts = savedDrafts(targetCodexId);
+            if (drafts.at(-1) === original) storeDrafts(targetCodexId, drafts.slice(0, -1));
+          }
+        } catch {
+          // A failed restore must not turn a submitted message into a retry.
+          if (preserve) showToast('原生草稿已暂存，可在项目中取回');
+        }
+      }
     }
 
     setTimeout(refreshRecents, 500);
@@ -2237,6 +2364,7 @@
           <span class="cpb-crumb-cur">${escapeHtml(conv.title || '历史对话')}</span>
         </nav>
         <div style="display:flex;gap:8px;">
+          <button hidden type="button" class="cpb-pill-btn" id="cpb-recover-draft" style="height:30px;font-size:12px;">取回原生草稿</button>
           ${conv.primaryCodexId ? `<button type="button" class="cpb-pill-btn" id="cpb-r-native" style="height:30px;font-size:12px;">切到原生视图</button>` : ''}
           <button type="button" class="cpb-pill-btn" id="cpb-r-copy" style="height:30px;font-size:12px;">复制上下文</button>
         </div>
@@ -2259,6 +2387,7 @@
       </div>
     `;
 
+    syncDraftRecovery();
     viewEl.querySelector('#cpb-r-grid')?.addEventListener('click', () => {
       clearPendingReplyWatch();
       state.pendingTurn = null;
@@ -2373,6 +2502,7 @@
           showToast(`发送失败：${err.message}`);
         } finally {
           sending.delete(sendKey);
+          syncDraftRecovery();
         }
       },
       onAddFile: async () => {

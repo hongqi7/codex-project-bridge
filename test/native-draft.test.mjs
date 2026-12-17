@@ -45,6 +45,10 @@ test('injected conversation reader', {
         view: { dom: editor, state: options.domOnly ? {} : { doc } },
         setText(text) {
           doc.textContent = editor.textContent = text;
+          if (options.slowButton && text && window.sent.length > 0) {
+            send.disabled = true;
+            setTimeout(() => { send.disabled = false; }, 550);
+          }
           if (text === '新问题' && options.edit) setTimeout(() => this.setText('刚写的新草稿'), 50);
           if (text === '新问题' && options.navigate) router.navigate('/local/other');
         },
@@ -68,7 +72,7 @@ test('injected conversation reader', {
       send.disabled = !!options.disabled;
       send.onclick = () => {
         window.sent.push([router.state.location.pathname, doc.textContent]);
-        setTimeout(() => controller.setText(''), 100);
+        if (!(options.lingering && window.sent.length === 1)) setTimeout(() => controller.setText(''), 100);
       };
       const row = { source: 'antigravity', id: 'agy', dirPath: '/project', title: '反重力改造', projectName: '项目一', linkedCodexIds: ['paired'] };
       window.messages = Array.from({ length: options.messageCount || 0 }, (_, i) => ({
@@ -76,6 +80,10 @@ test('injected conversation reader', {
       }));
       window.__codexBridgeSend = (raw) => {
         const { id, action, params } = JSON.parse(raw);
+        if (action === 'readConversation' && params.followUp && window.blockSend) {
+          window.__codexBridgeDeliver({ id, ok: false, error: '读取临时失败' });
+          return;
+        }
         const data = {
           listProjects: { projects: [{ name: row.projectName, dirPath: row.dirPath }] },
           listRecentConversations: { conversations: [row], nativeTimes: {} },
@@ -141,6 +149,95 @@ test('injected conversation reader', {
     assert.equal(await page.evaluate(() => !!window.newChat), false);
     return page;
   }
+
+  async function finishTurn(page, reply) {
+    await page.evaluate((reply) => {
+      window.messages.push(
+        { role: 'user', text: window.sent.at(-1)[1], origin: 'codex' },
+        { role: 'assistant', text: reply, origin: 'codex' },
+      );
+      window.dispatchEvent(new Event('focus'));
+    }, reply);
+    await page.getByText(reply, { exact: true }).waitFor();
+    await page.waitForSelector('.cpb-pending-row', { state: 'detached' });
+  }
+
+  async function openAfterFirstReply(t, options = {}) {
+    const page = await openReader(t, { messageCount: 80, ...options });
+    await finishTurn(page, '第一轮回答');
+    await page.evaluate(() => {
+      window.originalScroll = document.querySelector('.cpb-reader-shell').parentElement;
+      window.originalInput = document.querySelector('#cpb-followup-input');
+    });
+    return page;
+  }
+
+  async function assertReaderStable(page) {
+    const position = await page.evaluate(() => {
+      const scroll = document.querySelector('.cpb-reader-shell').parentElement;
+      return {
+        distance: scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop,
+        sameScroll: scroll === window.originalScroll,
+        sameInput: document.querySelector('#cpb-followup-input') === window.originalInput,
+      };
+    });
+    assert.ok(position.distance < 2, 'reader stays at the latest reply');
+    assert.ok(position.sameScroll && position.sameInput, 'submission keeps the original reader and input mounted');
+    assert.equal(await page.evaluate(() => !!window.newChat), false);
+  }
+
+  for (const [name, options] of [
+    ['previous question still in the native editor', { lingering: true }],
+    ['native send button re-enables late', { slowButton: true }],
+    ['a separate native draft', { draft: '原生草稿' }],
+  ]) {
+    await t.test('three consecutive linked turns with ' + name, async (t) => {
+      const page = await openAfterFirstReply(t, options);
+      const questions = ['新问题', '你的思维强度是多少？', '继续说'];
+      for (let i = 1; i < questions.length; i++) {
+        await page.fill('#cpb-followup-input', questions[i]);
+        await page.press('#cpb-followup-input', 'Enter');
+        await page.waitForFunction((n) => window.links >= n || document.querySelector('#cpb-toast.show'), i + 1);
+        const error = await page.locator('#cpb-toast.show').allTextContents();
+        assert.deepEqual(error, []);
+        await finishTurn(page, '后续回答 ' + i);
+        await assertReaderStable(page);
+        await page.waitForFunction((draft) => document.querySelector('.ProseMirror').textContent === draft, options.draft || '');
+      }
+      assert.deepEqual(await page.evaluate(() => window.sent), questions.map((q) => ['/local/paired', q]));
+    });
+  }
+
+  await t.test('retyping the previous question creates a real native draft', async (t) => {
+    const page = await openAfterFirstReply(t, { lingering: true, domOnly: true });
+    const editor = page.locator('.ProseMirror');
+    await editor.fill('改写');
+    await editor.fill('新问题');
+    await page.fill('#cpb-followup-input', '第二问');
+    await page.press('#cpb-followup-input', 'Enter');
+    await page.waitForFunction(() => window.links === 2);
+    await finishTurn(page, '第二轮回答');
+    await assertReaderStable(page);
+    assert.equal(await editor.textContent(), '新问题');
+    assert.deepEqual(await page.evaluate(() => window.sent), [['/local/paired', '新问题'], ['/local/paired', '第二问']]);
+  });
+
+  await t.test('second turn failure keeps the question and scroll position for one retry', async (t) => {
+    const page = await openAfterFirstReply(t);
+    await page.evaluate(() => { window.blockSend = true; });
+    await page.fill('#cpb-followup-input', '第二问');
+    await page.press('#cpb-followup-input', 'Enter');
+    await page.waitForSelector('#cpb-toast.show');
+    assert.equal(await page.inputValue('#cpb-followup-input'), '第二问');
+    await assertReaderStable(page);
+    assert.equal(await page.evaluate(() => window.links), 1);
+    await page.evaluate(() => { window.blockSend = false; });
+    await page.press('#cpb-followup-input', 'Enter');
+    await page.waitForFunction(() => window.links === 2);
+    await finishTurn(page, '第二轮回答');
+    await assertReaderStable(page);
+    assert.deepEqual(await page.evaluate(() => window.sent), [['/local/paired', '新问题'], ['/local/paired', '第二问']]);
+  });
 
   for (const [name, options] of [
     ['empty document with visible decoration', { decoration: true }],

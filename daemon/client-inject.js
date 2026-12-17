@@ -2,7 +2,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '2.2.2';
+  const VERSION = '2.2.3';
   const GEN_ID = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   if (typeof window.__codexBridgeCleanup === 'function') {
     try { window.__codexBridgeCleanup(); } catch {}
@@ -1265,6 +1265,7 @@
 
     btn = document.createElement('button');
     btn.id = 'cpb-sidebar-proj-btn';
+    btn.title = `Codex Project Bridge ${VERSION}`;
     btn.dataset.cpbGen = GEN_ID;
     btn.type = 'button';
     btn.setAttribute('data-active', state.open ? 'true' : 'false');
@@ -1510,10 +1511,19 @@
     };
   }
 
+  // A submitted prompt can linger after its reply. An edit (even retyping
+  // the same words) or a different ProseMirror document means it's a draft.
+  const nativeSubmissions = new WeakMap();
+  function forgetSubmission(event) {
+    nativeSubmissions.delete(event.target.closest?.('.ProseMirror'));
+  }
+  document.addEventListener('input', forgetSubmission, true);
+  onCleanup(() => document.removeEventListener('input', forgetSubmission, true));
+
   async function dispatchToCodexChat(projectName, text, opts = {}) {
     const clean = String(text || '').trim();
     if (!clean) return { ok: false };
-    const { targetCodexId, newChat = false, stillHere } = opts;
+    const { targetCodexId, newChat = false, stillHere, turn } = opts;
 
     const aside = findSidebarAside();
     if (!newChat) {
@@ -1593,8 +1603,11 @@
     }
 
     const read = () => composerText(tb, cc);
-    const original = newChat ? '' : read();
-    const originalDoc = cc?.view?.state?.doc;
+    const previous = nativeSubmissions.get(tb);
+    const residual = !newChat && previous?.threadId === targetCodexId &&
+      previous.turn?.answered && previous.doc === cc?.view?.state?.doc && previous.text === read();
+    const original = newChat || residual ? '' : read();
+    const originalDoc = residual ? null : cc?.view?.state?.doc;
     const expected = comparableText(clean);
     const matchesPrompt = () => comparableText(read()) === expected;
     const preserve = Boolean(comparableText(original)) && comparableText(original) !== expected;
@@ -1616,26 +1629,39 @@
 
     let submitted = false;
     try {
+      nativeSubmissions.delete(tb);
       writeComposerText(tb, cc, clean);
-      // Allow React to enable Send. A delayed native draft load can replace our
-      // text here, so verify the actual message again immediately before submit.
-      await new Promise((r) => setTimeout(r, 200));
-      checkTarget();
-      if (!newChat && (!expected || !matchesPrompt() || hasAttachment())) {
-        throw new Error('原生输入内容已变化，已停止发送');
+      // The button can still be disabled as the previous turn finishes.
+      // Wait for readiness, never retry a click or submit changed content.
+      let sendBtn;
+      for (let attempt = 0; ; attempt++) {
+        await new Promise((r) => setTimeout(r, attempt ? 75 : 200));
+        checkTarget();
+        if (!newChat && (!expected || !matchesPrompt() || hasAttachment())) {
+          throw new Error('原生输入内容已变化，已停止发送');
+        }
+        const buttons = Array.from((tb.closest('form') || scope || document).querySelectorAll('button'));
+        sendBtn = buttons.find((b) => {
+          if (!b.getClientRects().length || viewEl.contains(b) || aside?.contains(b)) return false;
+          const lbl = (b.getAttribute('aria-label') || '').trim();
+          return ['发送', '发送消息', '提交', 'Send', 'Send message', 'Submit'].includes(lbl);
+        });
+        if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') break;
+        if (newChat || attempt >= 20) {
+          if (!newChat && (sendBtn || typeof cc?.requestSubmitWhenReady !== 'function')) {
+            throw new Error('原生对话尚未就绪，请稍后再试');
+          }
+          sendBtn = null;
+          break;
+        }
       }
-      const buttons = Array.from((tb.closest('form') || scope || document).querySelectorAll('button'));
-      const sendBtn = buttons.find((b) => {
-        if (!b.getClientRects().length || viewEl.contains(b) || aside?.contains(b)) return false;
-        const lbl = (b.getAttribute('aria-label') || '').trim();
-        return ['发送', '发送消息', '提交', 'Send', 'Send message', 'Submit'].includes(lbl);
-      });
-      if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') {
+      if (!newChat && !preserve) {
+        nativeSubmissions.set(tb, { threadId: targetCodexId, turn, doc: cc?.view?.state?.doc, text: read() });
+      }
+      if (sendBtn) {
         sendBtn.click();
-      } else if ((newChat || !sendBtn) && typeof cc?.requestSubmitWhenReady === 'function') {
+      } else if (typeof cc?.requestSubmitWhenReady === 'function') {
         cc.requestSubmitWhenReady();
-      } else if (!newChat) {
-        throw new Error('原生对话尚未就绪，请稍后再试');
       } else {
         tb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
       }
@@ -1712,6 +1738,12 @@
     }
   }
 
+  function pendingQuestionIndex(messages, turn) {
+    if (!turn || turn.local) return -1;
+    return messages.findIndex((msg, i) => i >= turn.baseMsgCount && msg.origin === 'codex' &&
+      msg.role === 'user' && comparableText(msg.text) === comparableText(turn.text));
+  }
+
   function renderMessageBubblesHtml(msgs, isAgy, pendingTurn = null) {
     const list = Array.isArray(msgs) ? msgs : [];
     if (!list.length && !pendingTurn) {
@@ -1734,21 +1766,13 @@
       })
       .join('');
     if (pendingTurn) {
-      const alreadyLanded = !pendingTurn.local && list.some(
-        (m, idx) => idx >= pendingTurn.baseMsgCount && m.role === 'user' && m.text.trim() === pendingTurn.text.trim()
-      );
-      const replyLanded = !pendingTurn.local && list.some(
-        (m, idx) => idx >= pendingTurn.baseMsgCount + 1 && m.role === 'assistant'
-      );
-      if (!alreadyLanded) {
+      if (pendingQuestionIndex(list, pendingTurn) < 0) {
         html += `<div class="cpb-msg-bubble cpb-msg-user"><div class="cpb-msg-body">${renderLightweightMarkdown(pendingTurn.text)}</div></div>`;
       }
-      if (!replyLanded) {
-        html += `<div class="cpb-pending-row">
-          <span><span class="cpb-pending-dot"></span>正在原对话中由 Codex 回复，完成后自动呈现在下方…</span>
-          ${pendingTurn.local ? '' : '<button type="button" class="cpb-pill-btn" data-cpb-peek-native="1" style="height:26px;font-size:12px;">切到原生视图看过程</button>'}
-        </div>`;
-      }
+      html += `<div class="cpb-pending-row">
+        <span><span class="cpb-pending-dot"></span>正在原对话中由 Codex 回复，完成后自动呈现在下方…</span>
+        ${pendingTurn.local ? '' : '<button type="button" class="cpb-pill-btn" data-cpb-peek-native="1" style="height:26px;font-size:12px;">切到原生视图看过程</button>'}
+      </div>`;
     }
     return html;
   }
@@ -1908,6 +1932,17 @@
     return scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 100;
   }
 
+  function updateReaderMessages({ showLatest = false } = {}) {
+    const shell = viewEl.querySelector('.cpb-reader-shell');
+    if (!shell) return renderReader({ showLatest });
+    const scroll = shell.parentElement;
+    const follow = showLatest || nearReaderBottom(scroll);
+    const top = scroll.scrollTop;
+    const conv = state.activeConv;
+    shell.innerHTML = renderMessageBubblesHtml(conv.messages, conv.source === 'antigravity', state.pendingTurn);
+    scroll.scrollTop = follow ? scroll.scrollHeight : top;
+  }
+
   async function loadConversationReader(source, id, { silent = false, ready = null } = {}) {
     if (!silent) {
       clearPendingReplyWatch();
@@ -1929,29 +1964,19 @@
     // Clear optimistic pending indicator once the new Codex assistant reply lands in DB
     if (data.dispatchPlan?.mode === 'in_place') {
       state.pendingTurn = data.pendingContinuation ? { ...data.pendingContinuation, local: true } : null;
-    } else if (state.pendingTurn && (data.messages || []).some((m, idx) =>
-      idx >= state.pendingTurn.baseMsgCount + 1 && m.origin === 'codex' && m.role === 'assistant')) {
-      state.pendingTurn = null;
-      clearPendingReplyWatch();
+    } else if (state.pendingTurn) {
+      const question = pendingQuestionIndex(data.messages, state.pendingTurn);
+      if (question >= 0 && data.messages.some((m, i) =>
+        i > question && m.origin === 'codex' && m.role === 'assistant')) {
+        state.pendingTurn.answered = true;
+        state.pendingTurn = null;
+        clearPendingReplyWatch();
+      }
     }
     if (!silent || prevTarget !== data.primaryCodexId) {
       if (state.open) renderReader({ showLatest: !silent });
     } else if (changed || prevPending?.text !== state.pendingTurn?.text) {
-      // Patch message list in-place so follow-up textarea never loses focus or cursor
-      const shell = viewEl.querySelector('.cpb-reader-shell');
-      if (shell) {
-        const nearBottom = nearReaderBottom(shell.parentElement);
-        const isAgy = data.source === 'antigravity';
-        shell.innerHTML = renderMessageBubblesHtml(data.messages || [], isAgy, state.pendingTurn);
-        shell.querySelector('[data-cpb-peek-native]')?.addEventListener('click', () => {
-          const cid = state.activeConv?.primaryCodexId;
-          closeProjectsView();
-          if (cid) navigateToCodexThread(cid);
-        });
-        if (nearBottom) scrollReaderToLatest();
-      } else {
-        render();
-      }
+      updateReaderMessages();
     }
   }
 
@@ -2418,7 +2443,8 @@
       closeProjectsView();
       if (cid) navigateToCodexThread(cid);
     });
-    viewEl.querySelector('[data-cpb-peek-native]')?.addEventListener('click', () => {
+    viewEl.querySelector('.cpb-reader-shell')?.addEventListener('click', (event) => {
+      if (!event.target.closest('[data-cpb-peek-native]')) return;
       const cid = state.activeConv?.primaryCodexId;
       closeProjectsView();
       if (cid) navigateToCodexThread(cid);
@@ -2457,18 +2483,22 @@
             throw new Error('无法确认原对话，已停止发送');
           }
           const inputEl = viewEl.querySelector('#cpb-followup-input');
-          if (inputEl?.value.trim() === followUpText) inputEl.value = '';
+          if (inputEl?.value.trim() === followUpText) {
+            inputEl.value = '';
+            inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+          }
           readerRequest++;
           state.activeConv = fresh;
-          state.pendingTurn = { text: followUpText, baseMsgCount: fresh.messages.length, local };
-          renderReader({ showLatest: true });
+          const turn = { text: followUpText, baseMsgCount: fresh.messages.length, local };
+          state.pendingTurn = turn;
+          updateReaderMessages({ showLatest: true });
 
           if (local) {
-            const turn = rpc('continueAntigravity', {
+            const response = rpc('continueAntigravity', {
               id: conv.id, dirPath: proj.dirPath, followUp: followUpText,
             }, 16 * 60_000);
             refreshRecents();
-            await turn.finally(() => { refreshRecents(); });
+            await response.finally(() => { refreshRecents(); });
             if (stillHere()) {
               await loadConversationReader(conv.source, conv.id, { silent: true })
                 .catch(() => showToast('已保存回复，正在等待刷新'));
@@ -2476,14 +2506,14 @@
             return;
           }
 
-          await dispatchToCodexChat(proj.name, plan.prompt, { targetCodexId: plan.targetCodexId, stillHere });
+          await dispatchToCodexChat(proj.name, plan.prompt, { targetCodexId: plan.targetCodexId, stillHere, turn });
           if (plan.agyId) {
             await rpc('recordThreadLink', {
               agyId: plan.agyId, codexId: plan.targetCodexId, title: fresh.title,
               dirPath: proj.dirPath, syncedAgyCount: plan.agyMsgCount,
             }).catch(() => showToast('已提交，但未能更新同步进度'));
           }
-          if (!stillHere()) return;
+          if (!stillHere() || state.pendingTurn !== turn) return;
           clearPendingReplyWatch();
           const startedAt = Date.now();
           pendingReplyTimer = setInterval(() => {
@@ -2491,7 +2521,7 @@
               clearPendingReplyWatch();
               if (stillHere() && state.pendingTurn) {
                 state.pendingTurn = null;
-                renderReader();
+                updateReaderMessages();
                 showToast('暂未读到回复，请检查原生对话');
               }
               return;
@@ -2501,12 +2531,12 @@
         } catch (err) {
           if (stillHere()) {
             state.pendingTurn = null;
-            renderReader();
             const input = viewEl.querySelector('#cpb-followup-input');
             if (input && !input.value) {
               input.value = followUpText;
               input.dispatchEvent(new Event('input', { bubbles: true }));
             }
+            updateReaderMessages();
           }
           showToast(`发送失败：${err.message}`);
         } finally {

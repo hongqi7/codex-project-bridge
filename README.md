@@ -58,6 +58,8 @@ Open a conversation from **项目** or **最近** to see the latest message. Whi
 
 If your bridge daemon is already connected, it reloads changes to `daemon/client-inject.js` automatically. Keep your existing launch method for reader-only updates.
 
+In a linked conversation, the bridge waits briefly for the native send button to become ready and submits once. It recognizes a leftover question only when the matching reply has arrived and the native editor is unchanged. A failed send keeps the reader in place for a retry. Hover over **项目** in the sidebar to check the loaded bridge version.
+
 For linked conversations the bridge temporarily saves a different native text draft in tab-scoped session storage. It sends only the project question and restores the draft after Codex clears the editor. If you switch threads or edit the native composer during the operation, use **取回原生草稿** in the original reader with an empty input to recover the text before closing the tab. Native attachments or embedded references must be handled in the native view to avoid sending them unintentionally.
 
 For unlinked conversations the daemon uses the Codex CLI bundled in ChatGPT.app or Codex.app, then falls back to `codex` on its PATH. Check that `npm run doctor` reports `ephemeralSupported: true` and that the CLI is signed in. These turns use the CLI's model and permissions in the selected project. The desktop model and permission controls apply to linked native threads only.

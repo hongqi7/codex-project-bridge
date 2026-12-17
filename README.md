@@ -13,7 +13,9 @@ Built with Node.js `>= 22` ESM (`node:sqlite`, built-in `WebSocket`) and **zero 
    - Read-only aggregation of Antigravity (`conversation_summaries.db` + `transcript_full.jsonl`) and Codex (`state_5.sqlite` + `thread_history_1.sqlite` + rollout `.jsonl`/`.jsonl.zst`).
    - 1:1 thread linking persisted in `~/.codex/project-bridge/thread-links.json` to fold paired continuation threads into a single unified timeline and strip internal handoff wrappers on display.
    - Previously linked conversations resume their saved Codex thread. The bridge checks the native route and composer before sending. If it cannot verify the target, it stops and preserves the question.
-   - Antigravity conversations without a Codex link use `codex exec --ephemeral`. Follow-ups stay in the project reader and do not add a chat to the native Recents list. Only the project-level new chat composer starts a new desktop thread.
+   - Antigravity conversations without a Codex link use `codex exec --ephemeral`. Follow-ups stay in the original project reader without creating a separate Codex thread. Only the project-level new chat composer starts a new desktop thread.
+
+5. **Sidebar Recents**. The bridge adds project shortcuts to **最近** for conversations among the 20 most recently active chats across projects and native Codex. New questions, saved replies, and incoming Antigravity updates move the same entry up. Opening a shortcut returns to the latest messages in the project reader. Native entries keep their place in the timeline, and linked conversations appear once. The sidebar refreshes on focus and every 4.5 seconds while visible.
 
 ## File Layout
 
@@ -38,6 +40,7 @@ test/
   project-sync.test.mjs
   cross-chat.test.mjs
   continuations.test.mjs
+  recents.test.mjs
 ```
 
 ## Quick Start

@@ -7,6 +7,7 @@ import {
   buildSmartCodexPayload,
   getProjectsChatStats,
   listProjectConversations,
+  listRecentConversations,
   readUnifiedConversation,
 } from '../lib/cross-chat.mjs';
 import { continueAntigravity, pendingContinuation } from '../lib/continuations.mjs';
@@ -152,6 +153,8 @@ async function handleRpc(action, params = {}) {
       return { ok: await revealInFinder(params.targetPath) };
     case 'openPath':
       return { ok: await openPathInOS(params.targetPath) };
+    case 'listRecentConversations':
+      return listRecentConversations(listUnifiedProjects(), PATHS, (id) => pendingContinuation(id)?.startedAt);
     case 'listConversations':
       return { conversations: listProjectConversations(params.dirPath) };
     case 'readConversation': {

@@ -2,7 +2,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '2.1.1';
+  const VERSION = '2.2.0';
   const GEN_ID = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   if (typeof window.__codexBridgeCleanup === 'function') {
     try { window.__codexBridgeCleanup(); } catch {}
@@ -282,6 +282,30 @@
       display: inline-flex;
     }
 
+    [data-cpb-recent] {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      height: var(--nav-item-height, var(--height-token-row, 30px));
+      width: 100%;
+      padding: 5px 8px;
+      border: 0;
+      border-radius: 9px;
+      text-align: left;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      font-size: 13px;
+      cursor: pointer;
+      box-sizing: border-box;
+    }
+    [data-cpb-recent]:hover, [data-cpb-recent][aria-current="page"] {
+      background: color-mix(in srgb, currentColor 8%, transparent);
+    }
+    [data-cpb-recent] > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    [data-cpb-recent] span { flex: 1; }
+    [data-cpb-recent] small { max-width: 32%; opacity: .6; font-size: 11px; }
+    [data-cpb-folded-recent],
     [data-cpb-hidden-native-projects="1"] {
       display: none !important;
     }
@@ -1173,7 +1197,7 @@
 
     // Locate the native "项目" / "Projects" section header inside sidebar
     const headerNode = Array.from(aside.querySelectorAll('button, div, span')).find((el) => {
-      if (el.id === 'cpb-sidebar-proj-btn' || el.closest('#cpb-sidebar-proj-btn')) return false;
+      if (el.closest('#cpb-sidebar-proj-btn, [data-cpb-recent], #cpb-recent-fallback')) return false;
       if (el.children.length > 0) return false;
       const txt = (el.textContent || '').trim();
       return txt === '项目' || txt === 'Projects';
@@ -1249,11 +1273,141 @@
     else container.appendChild(btn);
   }
 
+  // Project shortcuts share the native Recents timeline. Only the bridge's own
+  // buttons are inserted or removed. React retains ownership of native rows.
+  let recentData = { conversations: [], nativeTimes: {} };
+  let recentRequest = 0;
+  const nativeRowSelector = '[data-sidebar-archive-thread-id], [data-thread-id], a[href^="/local/"]';
+
+  function clearRecentRows() {
+    document.querySelectorAll('[data-cpb-recent], #cpb-recent-fallback').forEach((el) => el.remove());
+    document.querySelectorAll('[data-cpb-folded-recent]').forEach((el) => el.removeAttribute('data-cpb-folded-recent'));
+  }
+  onCleanup(clearRecentRows);
+
+  function openRecentConversation(row) {
+    if (state.open && state.level === 'reader' && state.activeConv?.source === row.source &&
+        state.activeConv.id === row.id) return;
+    state.open = true;
+    state.activeDir = row.dirPath;
+    state.editingInst = false;
+    state.context = null;
+    state.conversations = [];
+    if (!state.projects.some((p) => p.dirPath === row.dirPath)) {
+      state.projects.push({ dirPath: row.dirPath, name: row.projectName });
+    }
+    viewEl.setAttribute('data-open', 'true');
+    // The project list resolves legacy links before we read a paired conversation.
+    const detail = loadProjectDetail(row.dirPath, { silent: true }).catch(() => {});
+    loadConversationReader(row.source, row.id, { fromRecent: true, ready: row.linkedCodexIds.length ? detail : null })
+      .catch((err) => showToast(err.message));
+  }
+
+  function syncRecentRows() {
+    const aside = findSidebarAside();
+    if (!aside) return;
+    clearRecentRows();
+    const { conversations, nativeTimes } = recentData;
+    if (!conversations.length) return;
+    const heading = Array.from(aside.querySelectorAll('h2,h3,button,span,div,[role="heading"]')).find((el) =>
+      !el.children.length && !el.closest(nativeRowSelector) &&
+      /^(最近|最近对话|最近聊天|Recent|Recents|Recent chats|Recent conversations)$/i.test(el.textContent.trim()));
+    if (heading?.closest('[aria-expanded="false"]')) return;
+    let section = heading?.closest('section');
+    if (heading && !section) {
+      section = heading.parentElement;
+      while (section.parentElement && section !== aside && !section.querySelector(nativeRowSelector)) {
+        section = section.parentElement;
+      }
+    }
+    const native = [];
+    const nativeIds = new Set();
+    const pinned = new Set();
+    for (const el of aside.querySelectorAll(nativeRowSelector)) {
+      if (el.closest('[data-cpb-hidden-native-projects]') || el.parentElement.closest(nativeRowSelector)) continue;
+      const id = el.dataset.sidebarArchiveThreadId || el.dataset.threadId || el.getAttribute('href')?.split('/')[2];
+      if (!id) continue;
+      if (section?.contains(el) && (heading.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+        native.push({ el, id, time: nativeTimes[id] || 0 });
+        nativeIds.add(id);
+      } else if (/^(置顶|Pinned)/i.test(el.closest('section')?.textContent.trim() || '')) {
+        pinned.add(id);
+      } else if (!heading) {
+        nativeIds.add(id);
+      }
+    }
+
+    const additions = conversations.filter((row) => {
+      if (row.source === 'codex') return !nativeIds.has(row.id) && !pinned.has(row.id);
+      return !row.linkedCodexIds.some((id) => pinned.has(id) || (!heading && nativeIds.has(id)));
+    });
+    if (!additions.length) return;
+    const folded = new Set(additions.flatMap((row) => row.linkedCodexIds));
+    for (const row of native) {
+      if (folded.has(row.id)) row.el.setAttribute('data-cpb-folded-recent', '1');
+    }
+
+    let fallback;
+    if (!native.length) {
+      const anchor = heading?.closest('button,h2,h3,[role="heading"]') || heading ||
+        aside.querySelector('section:last-of-type') || aside.querySelector('#cpb-sidebar-proj-btn');
+      if (!anchor) return;
+      fallback = document.createElement('div');
+      fallback.id = 'cpb-recent-fallback';
+      if (!heading) fallback.innerHTML = '<div style="padding:8px;opacity:.6;font-size:12px">最近</div>';
+      anchor.after(fallback);
+    }
+
+    let tail = native.at(-1)?.el;
+    for (const row of additions) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.dataset.cpbRecent = row.id;
+      btn.dataset.source = row.source;
+      btn.title = `${row.projectName} · ${row.title}`;
+      btn.innerHTML = `<span>${escapeHtml(row.title)}</span><small>${escapeHtml(row.projectName)}</small>`;
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openRecentConversation(row);
+      });
+      const before = native.find((n) => !folded.has(n.id) && n.time < row.updatedAtMs);
+      if (fallback) fallback.appendChild(btn);
+      else if (before) before.el.before(btn);
+      else {
+        tail.after(btn);
+        tail = btn;
+      }
+    }
+    updateRecentSelection();
+  }
+
+  function updateRecentSelection() {
+    for (const btn of document.querySelectorAll('[data-cpb-recent]')) {
+      const selected = state.open && state.level === 'reader' &&
+        state.activeConv?.id === btn.dataset.cpbRecent && state.activeConv.source === btn.dataset.source;
+      btn.setAttribute('aria-current', selected ? 'page' : 'false');
+    }
+  }
+
+  async function refreshRecents() {
+    if (document.hidden || !viewEl.isConnected) return;
+    const request = ++recentRequest;
+    try {
+      const data = await rpc('listRecentConversations');
+      if (request !== recentRequest || JSON.stringify(data) === JSON.stringify(recentData)) return;
+      recentData = data;
+      syncRecentRows();
+    } catch {
+      // The daemon may be reconnecting. Retain the last successful snapshot.
+    }
+  }
+
   // Clicking any OTHER sidebar item closes our projects overlay seamlessly
   const onDocClick = (e) => {
     const aside = findSidebarAside();
     if (!state.open || !aside) return;
-    if (aside.contains(e.target) && !e.target.closest('#cpb-sidebar-proj-btn')) {
+    if (aside.contains(e.target) && !e.target.closest('#cpb-sidebar-proj-btn, [data-cpb-recent]')) {
       closeProjectsView();
     }
   };
@@ -1384,6 +1538,7 @@
       tb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
     }
 
+    setTimeout(refreshRecents, 500);
     if (newChat) showToast(`已发送到 Codex 对话（项目：${projectName}）`);
     return { ok: true };
   }
@@ -1421,7 +1576,8 @@
     state.context = ctx;
     state.conversations = nextConvs;
     const composerFocused = document.activeElement?.id === 'cpb-pd-composer';
-    if (!silent || (!composerFocused && (prevSig !== nextSig || (ctxChanged && !state.editingInst)))) {
+    const changed = prevSig !== nextSig || (ctxChanged && !state.editingInst);
+    if (state.level === 'detail' && (!silent || (!composerFocused && changed))) {
       render();
     }
   }
@@ -1613,7 +1769,7 @@
   }
   onCleanup(clearPendingReplyWatch);
 
-  async function loadConversationReader(source, id, { silent = false } = {}) {
+  async function loadConversationReader(source, id, { silent = false, fromRecent = false, ready = null } = {}) {
     if (!silent) {
       clearPendingReplyWatch();
       state.pendingTurn = null;
@@ -1622,6 +1778,7 @@
       render();
     }
     const request = ++readerRequest;
+    if (ready) await ready;
     const data = await rpc('readConversation', { source, id });
     if (request !== readerRequest || state.level !== 'reader' || state.activeConv?.id !== id) return;
     const prevPending = state.pendingTurn;
@@ -1640,6 +1797,10 @@
     }
     if (!silent || prevTarget !== data.primaryCodexId) {
       render();
+      if (fromRecent) {
+        const scroll = viewEl.querySelector('.cpb-scroll');
+        if (scroll) scroll.scrollTop = scroll.scrollHeight;
+      }
     } else if (changed || prevPending?.text !== state.pendingTurn?.text) {
       // Patch message list in-place so follow-up textarea never loses focus or cursor
       const shell = viewEl.querySelector('.cpb-reader-shell');
@@ -1673,6 +1834,7 @@
 
   function closeProjectsView() {
     state.open = false;
+    updateRecentSelection();
     viewEl.setAttribute('data-open', 'false');
     const btn = document.getElementById('cpb-sidebar-proj-btn');
     if (btn) btn.setAttribute('data-active', 'false');
@@ -1680,6 +1842,7 @@
 
   // Real-time background sync refresh while Projects view is open (picks up new Antigravity & Codex Q&A within seconds)
   const autoRefreshTimer = setInterval(() => {
+    refreshRecents();
     if (!state.open || document.hidden) return;
     if (state.level === 'grid') {
       loadProjectsList({ silent: true }).catch(() => {});
@@ -1692,6 +1855,7 @@
   onCleanup(() => clearInterval(autoRefreshTimer));
 
   const onFocusRefresh = () => {
+    refreshRecents();
     if (!state.open) return;
     if (state.level === 'grid') loadProjectsList({ silent: true }).catch(() => {});
     else if (state.level === 'detail' && state.activeDir && !state.editingInst) loadProjectDetail(state.activeDir, { silent: true }).catch(() => {});
@@ -1713,6 +1877,7 @@
   }
 
   function renderGrid() {
+    updateRecentSelection();
     const q = state.searchQuery.trim().toLowerCase();
     const filtered = state.projects
       .filter((p) => !q || p.name.toLowerCase().includes(q) || p.dirPath.toLowerCase().includes(q))
@@ -1799,6 +1964,7 @@
   }
 
   function renderDetail() {
+    updateRecentSelection();
     const proj = getActiveProject();
     const ctx = state.context;
     const prose = ctx ? ctx.prose || '' : '';
@@ -2046,6 +2212,7 @@
   }
 
   function renderReader() {
+    updateRecentSelection();
     const proj = getActiveProject();
     const conv = state.activeConv || { source: 'antigravity', title: '', messages: [] };
     const isAgy = conv.source === 'antigravity';
@@ -2057,7 +2224,7 @@
       ? `<div class="cpb-muted-note" style="padding:36px 0;text-align:center;">正在实时同步对话内容…</div>`
       : renderMessageBubblesHtml(msgs, isAgy, state.pendingTurn);
 
-    const prevFollow = viewEl.querySelector('#cpb-followup-input')?.value || '';
+    const prevFollow = conv.loading ? '' : viewEl.querySelector('#cpb-followup-input')?.value || '';
 
     viewEl.innerHTML = `
       <div class="cpb-topbar" style="border-bottom:1px solid var(--cpb-border);padding-bottom:12px;">
@@ -2159,9 +2326,11 @@
           if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
 
           if (local) {
-            await rpc('continueAntigravity', {
+            const turn = rpc('continueAntigravity', {
               id: conv.id, dirPath: proj.dirPath, followUp: followUpText,
             }, 16 * 60_000);
+            refreshRecents();
+            await turn.finally(() => { refreshRecents(); });
             if (stillHere()) {
               await loadConversationReader(conv.source, conv.id, { silent: true })
                 .catch(() => showToast('已保存回复，正在等待刷新'));
@@ -2241,14 +2410,29 @@
   window.addEventListener('keydown', onKeyDown, true);
   onCleanup(() => window.removeEventListener('keydown', onKeyDown, true));
 
-  const domObserver = new MutationObserver(() => {
+  const domObserver = new MutationObserver((changes) => {
     syncTheme();
     ensureSidebarProjectsButton();
+    const aside = findSidebarAside();
+    if (!aside) return;
+    const sidebarChanged = changes.some((change) => {
+      if (!aside.contains(change.target) && !change.target.contains(aside)) return false;
+      if (change.type === 'attributes') {
+        return ['aria-expanded', 'data-sidebar-archive-thread-id', 'data-thread-id'].includes(change.attributeName);
+      }
+      return [...change.addedNodes, ...change.removedNodes].some((node) =>
+        !node.matches?.('[data-cpb-recent], #cpb-recent-fallback'));
+    });
+    if (sidebarChanged) syncRecentRows();
   });
-  domObserver.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'data-theme'] });
+  domObserver.observe(document.documentElement, {
+    childList: true, subtree: true, attributes: true,
+    attributeFilter: ['class', 'data-theme', 'aria-expanded', 'data-sidebar-archive-thread-id', 'data-thread-id'],
+  });
   onCleanup(() => domObserver.disconnect());
 
   ensureSidebarProjectsButton();
+  refreshRecents();
 
   window.__codexBridgeVersion = VERSION;
   window.__codexBridgeCleanup = () => {

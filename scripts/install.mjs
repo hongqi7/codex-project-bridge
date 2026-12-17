@@ -56,52 +56,32 @@ function makePlist() {
 `;
 }
 
-function createLauncherApp() {
-  fs.chmodSync(LAUNCHER_SH, 0o755);
-  fs.mkdirSync(path.dirname(WORKBENCH_APP), { recursive: true });
-  const scriptSrc = `
-    set launchCmd to "${LAUNCHER_SH.replace(/"/g, '\\"')}"
-    try
-      do shell script quoted form of launchCmd
-    on error errMsg number errNum
-      if errNum is 2 then
-        set ans to button returned of (display dialog "检测到标准版 Codex 正在运行（未开启工作台通道）。是否安全重启并切换为 Codex 项目工作台模式？" buttons {"取消", "切换重启"} default button "切换重启" with title "Codex Workbench")
-        if ans is "切换重启" then
-          do shell script (quoted form of launchCmd) & " --restart"
-        end if
-      else
-        display alert "Codex Workbench 启动失败" message errMsg
-      end if
-    end try
-  `;
+function removeLegacyLauncherApp() {
   if (fs.existsSync(WORKBENCH_APP)) {
     fs.rmSync(WORKBENCH_APP, { recursive: true, force: true });
+    return true;
   }
-  execFileSync('/usr/bin/osacompile', ['-o', WORKBENCH_APP, '-e', scriptSrc]);
-  // Copy Codex icon if available
-  const codexIcon = '/Applications/ChatGPT.app/Contents/Resources/electron.icns';
-  const targetIcon = path.join(WORKBENCH_APP, 'Contents', 'Resources', 'applet.icns');
-  if (fs.existsSync(codexIcon) && fs.existsSync(path.dirname(targetIcon))) {
-    try { fs.copyFileSync(codexIcon, targetIcon); } catch {}
-  }
+  return false;
 }
 
 function cmdInstall() {
   fs.mkdirSync(PATHS.bridgeStateDir, { recursive: true });
   fs.mkdirSync(path.dirname(PLIST_PATH), { recursive: true });
   fs.chmodSync(DAEMON_SCRIPT, 0o755);
+  fs.chmodSync(LAUNCHER_SH, 0o755);
   fs.writeFileSync(PLIST_PATH, makePlist(), 'utf8');
 
   const uid = process.getuid();
   try { execFileSync('launchctl', ['bootout', `gui/${uid}`, PLIST_PATH], { stdio: 'ignore' }); } catch {}
   execFileSync('launchctl', ['bootstrap', `gui/${uid}`, PLIST_PATH]);
 
-  createLauncherApp();
+  const removedLegacyLauncher = removeLegacyLauncherApp();
   const syncRes = syncProjects();
   console.log(JSON.stringify({
     installed: true,
     launchAgent: PLIST_PATH,
-    launcherApp: WORKBENCH_APP,
+    coldBootAutoAttach: process.platform === 'darwin',
+    removedLegacyLauncher,
     cdpPort: CDP_PORT,
     initialSync: {
       addedToCodex: syncRes.addedToCodex.length,
@@ -115,8 +95,8 @@ function cmdUninstall() {
   const uid = process.getuid();
   try { execFileSync('launchctl', ['bootout', `gui/${uid}`, PLIST_PATH], { stdio: 'ignore' }); } catch {}
   if (fs.existsSync(PLIST_PATH)) fs.unlinkSync(PLIST_PATH);
-  if (fs.existsSync(WORKBENCH_APP)) fs.rmSync(WORKBENCH_APP, { recursive: true, force: true });
-  console.log('Uninstalled LaunchAgent and Codex Workbench.app cleanly.');
+  removeLegacyLauncherApp();
+  console.log('Uninstalled LaunchAgent cleanly.');
 }
 
 async function cmdDoctor() {
@@ -146,11 +126,11 @@ async function cmdDoctor() {
     daemonAlive,
     continuationCli: cli,
     ephemeralSupported,
+    coldBootAutoAttach: process.platform === 'darwin',
     pid,
     cdpPort: CDP_PORT,
     cdpActive,
     launchAgentInstalled: fs.existsSync(PLIST_PATH),
-    launcherAppInstalled: fs.existsSync(WORKBENCH_APP),
     unifiedProjectsCount: unified.length,
     syncedBothCount: unified.filter((p) => p.inCodex && p.inAntigravity).length,
   }, null, 2));

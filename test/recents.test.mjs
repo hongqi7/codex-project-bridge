@@ -1,3 +1,5 @@
+import { setSidebarState } from '../lib/sidebar-state.mjs';
+import { listProjectConversations, readCodexConversation } from '../lib/cross-chat.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -43,9 +45,33 @@ function fixture(t) {
     codex.prepare('INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
       id, 'Codex', first, '', cwd, projectId, Date.parse(`2025-01-0${day}`), 0, '', archived, pinned, parentId);
   }
-  const recent = (pendingAt, limit) => listRecentConversations(projects, paths, pendingAt, limit);
+  const recent = (pendingAt, limit, id) => listRecentConversations(projects, paths, pendingAt, limit, id);
   return { paths, parent, child, agy, addAgy, addCodex, recent };
 }
+
+test('native header resolves pinned, nested, untitled and linked threads independently of the sidebar limit', t => {
+  const {paths, parent, child, addAgy, addCodex, recent} = fixture(t);
+  addCodex('pin', 2, {pinned:1, cwd:path.join(child,'src')});
+  addCodex('new', 3, {cwd:'/other', projectId:'child'});
+  const db = new DatabaseSync(paths.codexStateDb);
+  db.exec("UPDATE threads SET title='', first_user_message='' WHERE id='new'");
+  db.close();
+  addAgy('a', parent, 1);
+  addCodex('paired', 4, {cwd:child});
+  linkThreads({agyId:'a',codexId:'paired'},paths);
+  addCodex('outside', 5, {cwd:'/outside'});
+  const resolve = id => recent(undefined, 0, id).activeProject;
+  const index = recent(undefined, 0).threadProjects;
+  assert.deepEqual(index.find(p => p.dirPath === child).threadIds.sort(), ['new','pin']);
+  assert.deepEqual(index.find(p => p.dirPath === parent).threadIds, ['paired']);
+  assert.equal(index.some(p => p.threadIds.includes('outside')), false);
+  for (const threadId of ['pin','new']) {
+    assert.deepEqual(resolve(threadId), {threadId,dirPath:child,name:'Child'});
+  }
+  assert.deepEqual(resolve('paired'), {threadId:'paired',dirPath:parent,name:'Parent'});
+  assert.equal(resolve('outside'),undefined);
+  assert.equal(resolve('missing'),undefined);
+});
 
 test('Recents combines project and native activity, with one entry per conversation and no chat bodies', (t) => {
   const { parent, child, addAgy, addCodex, recent } = fixture(t);
@@ -96,4 +122,70 @@ test('linked threads fold under their original title and legacy matching stays i
   assert.equal(rows[0].updatedAtMs, Date.parse('2025-01-04'));
   assert.equal(rows[0].title, '同名对话');
   assert.equal(fs.readFileSync(file, 'utf8'), before);
+});
+
+test('local pins and archives survive refresh, remain outside the recent limit and restore by ID', t => {
+  const {paths, parent, addAgy, addCodex, recent} = fixture(t);
+  addAgy('a',parent,1);
+  addAgy('b',parent,2);
+  addCodex('c',3);
+  const change = action => setSidebarState({source:'antigravity',id:'a',action},paths);
+  change('pin');
+  assert.deepEqual(recent(undefined,1).pinned.map(r=>r.id), ['a']);
+  assert.deepEqual(recent().conversations.map(r=>r.id), ['c','b']);
+  change('unpin');
+  assert.equal(recent().conversations.at(-1).id,'a');
+  change('pin');
+  change('archive');
+  assert.equal(recent().pinned.length,0);
+  assert.deepEqual(recent().archived.map(r=>r.id), ['a']);
+  assert.ok(!listProjectConversations(parent,paths).some(c=>c.id==='a'));
+  assert.throws(()=>change('unpin'));
+  assert.throws(()=>setSidebarState({source:'codex',id:'../bad',action:'pin'},paths));
+  change('restore');
+  assert.deepEqual(recent().conversations.map(r=>r.id),['c','b','a']);
+  assert.ok(listProjectConversations(parent,paths).some(c=>c.id==='a'));
+});
+
+test('native archives also suppress their linked parent from project and recents', t => {
+  const {paths, parent,addAgy,addCodex,recent} = fixture(t);
+  addAgy('a',parent,1);
+  addCodex('paired',2,{archived:1});
+  linkThreads({agyId:'a',codexId:'paired'},paths);
+  assert.deepEqual(recent().conversations,[]);
+  assert.deepEqual(listProjectConversations(parent,paths),[]);
+});
+
+test('global desktop pins are respected when the native pinned section is collapsed', t => {
+  const {paths,parent,addAgy,addCodex,recent} = fixture(t);
+  addAgy('a',parent,1);
+  addCodex('paired',2);
+  linkThreads({agyId:'a',codexId:'paired'},paths);
+  const db = new DatabaseSync(paths.codexGlobalStateDb);
+  db.exec("CREATE TABLE settings(scope TEXT,key TEXT,value TEXT)");
+  db.prepare("INSERT INTO settings VALUES('global','pinned-thread-ids',?)").run(JSON.stringify(['paired']));
+  db.close();
+  assert.equal(recent().conversations.length,0);
+  assert.equal(recent().aliases[0].id,'a');
+  assert.ok(listProjectConversations(parent,paths)[0].nativePin);
+});
+
+test('project, recents and reader use the latest indexed title instead of attachment metadata', t => {
+  const {paths,parent,addCodex,recent} = fixture(t);
+  addCodex('thread',1);
+  const prompt = '# Files mentioned by the user:\n## codex-clipboard-test.png\n\n# My request:\n请部署';
+  const db = new DatabaseSync(paths.codexStateDb);
+  db.prepare('UPDATE threads SET title=?,first_user_message=? WHERE id=?').run(prompt,prompt,'thread');
+  db.close();
+  const index = path.join(paths.codexHome,'session_index.jsonl');
+  const check = name => {
+    assert.equal(recent().conversations[0].title,name);
+    assert.equal(listProjectConversations(parent,paths)[0].title,name);
+    assert.equal(readCodexConversation('thread',paths).title,name);
+  };
+  check('请部署');
+  fs.writeFileSync(index,'{"id":"thread","thread_name":"原名"}\n{"id":"thread","thread_name":"示例标题"}\n{"id":');
+  check('示例标题');
+  fs.appendFileSync(index,'"thread","thread_name":"新名称"}\n');
+  check('新名称');
 });

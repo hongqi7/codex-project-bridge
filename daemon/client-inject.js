@@ -2,7 +2,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '2.3.0';
+  const VERSION = '2.5.3';
   const GEN_ID = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   if (typeof window.__codexBridgeCleanup === 'function') {
     try { window.__codexBridgeCleanup(); } catch {}
@@ -98,6 +98,7 @@
       return `@@CODEBLOCK_${idx}@@`;
     });
     text = text.replace(/`([^`\n]+)`/g, '<code class="cpb-md-code">$1</code>');
+    text = text.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a class="cpb-md-link" href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
     text = text.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
     text = text.replace(/^###\s+(.+)$/gm, '<div class="cpb-md-h3">$1</div>');
     text = text.replace(/^##\s+(.+)$/gm, '<div class="cpb-md-h2">$1</div>');
@@ -238,6 +239,19 @@
   const styleEl = document.createElement('style');
   styleEl.id = 'cpb-projects-v2-style';
   styleEl.textContent = `
+.cpb-peer-history { display:block; width:100%; min-width:0; color:inherit; font:inherit; line-height:1.65; text-align:start; overflow-wrap:anywhere; user-select:text; }
+.cpb-peer-history article { padding:16px 8px 10px; }
+.cpb-peer-history small { display:flex; align-items:center; gap:10px; margin:0 0 14px; font-size:12px; opacity:.65; }
+.cpb-peer-history small::after { content:''; flex:1; height:1px; background:currentColor; opacity:.18; }
+.cpb-peer-history .cpb-peer-question { margin:0 0 18px auto; padding:9px 15px; border-radius:18px; width:fit-content; max-width:82%; background:color-mix(in srgb,currentColor 7%,transparent); white-space:pre-wrap; }
+.cpb-peer-history :is(p,h4) { margin:0 0 .6em; white-space:pre-wrap; }
+.cpb-peer-history h4 { font-weight:600; }
+.cpb-peer-history code,.cpb-peer-history pre { padding:2px 5px; background:color-mix(in srgb,currentColor 7%,transparent); border-radius:5px; font-size:.92em; }
+.cpb-peer-history pre { padding:10px; overflow:auto; }
+.cpb-peer-history table { width:100%; border-collapse:collapse; margin:.8em 0; }
+.cpb-peer-history td { padding:7px 3px; border-bottom:1px solid color-mix(in srgb,currentColor 14%,transparent); }
+.cpb-peer-history tr:first-child { font-weight:600; }
+    [data-cpb-memory-feedback] { display: none !important; }
     #cpb-sidebar-proj-btn {
       display: flex;
       align-items: center;
@@ -251,8 +265,6 @@
       background: transparent;
       color: inherit;
       font-family: inherit;
-      font-size: 13px;
-      font-weight: 430;
       cursor: pointer;
       transition: background-color 110ms ease;
       box-sizing: border-box;
@@ -262,7 +274,6 @@
     }
     #cpb-sidebar-proj-btn[data-active="true"] {
       background: rgba(26, 28, 31, 0.075);
-      font-weight: 500;
     }
     html.dark #cpb-sidebar-proj-btn:hover,
     body.dark #cpb-sidebar-proj-btn:hover {
@@ -283,10 +294,34 @@
       display: inline-flex;
     }
 
+    [data-cpb-item] { position: relative; min-width: 0; width: 100%; }
+    [data-cpb-item]:is(:hover,:focus-within) > [data-cpb-recent] {
+      padding-inline-end: 54px;
+      background: color-mix(in srgb, currentColor 8%, transparent);
+    }
+    .cpb-row-actions {
+      display: inline-flex; flex: none; align-items: center; gap: 1px;
+      opacity: 0; pointer-events: none; transition: opacity 90ms;
+    }
+    [data-cpb-item] > .cpb-row-actions {
+      position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+    }
+    :is([data-cpb-item],.cpb-chat-entry):is(:hover,:focus-within) > .cpb-row-actions {
+      pointer-events: auto; opacity: 1;
+    }
+    .cpb-row-actions > button {
+      display: grid; place-items: center; width: 23px; height: 23px; padding: 0;
+      border: 0; border-radius: 6px; cursor: pointer; background: transparent;
+      color: inherit; opacity: .65;
+    }
+    .cpb-row-actions > button:hover, .cpb-row-actions > button:focus-visible {
+      background: color-mix(in srgb, currentColor 10%, transparent); opacity: 1;
+    }
+    .cpb-archived-row { display:flex; align-items:center; gap:10px; padding:12px 0; border-bottom:1px solid var(--cpb-border); }
+    .cpb-archived-row > span { flex:1; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
     [data-cpb-recent] {
       display: flex;
       align-items: center;
-      gap: 8px;
       height: var(--nav-item-height, var(--height-token-row, 30px));
       width: 100%;
       padding: 5px 8px;
@@ -296,16 +331,30 @@
       background: transparent;
       color: inherit;
       font: inherit;
-      font-size: 13px;
       cursor: pointer;
       box-sizing: border-box;
     }
     [data-cpb-recent]:hover, [data-cpb-recent][aria-current="page"] {
       background: color-mix(in srgb, currentColor 8%, transparent);
     }
-    [data-cpb-recent] > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    [data-cpb-recent] span { flex: 1; }
-    [data-cpb-recent] small { max-width: 32%; opacity: .6; font-size: 11px; }
+    [data-cpb-recent] > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    /* Use the same typography as native navigation and thread labels. */
+    #cpb-sidebar-proj-btn, [data-cpb-recent], [data-cpb-pins] > div:not([data-cpb-item]),
+    #cpb-recent-fallback > div:not([data-cpb-item]) {
+      font-size: var(--font-ui-size, var(--text-base, 14px));
+      font-weight: var(--font-ui-weight, 430);
+      line-height: 1.5;
+    }
+    [data-cpb-recent] { line-height: calc(20 / 14); }
+    #cpb-sidebar-proj-btn, [data-cpb-recent] {
+      color: var(--color-text, inherit);
+    }
+    #cpb-sidebar-proj-btn[data-active="true"], [data-cpb-recent][aria-current="page"] {
+      color: var(--color-text-emphasis, inherit);
+    }
+    [data-cpb-pins] > div:not([data-cpb-item]), #cpb-recent-fallback > div:not([data-cpb-item]) {
+      font-weight: 500;
+    }
     [data-cpb-folded-recent],
     [data-cpb-hidden-native-projects="1"] {
       display: none !important;
@@ -493,6 +542,47 @@
       padding: 14px 28px 8px;
       flex-shrink: 0;
     }
+    /* The native titlebar's drag region overlaps the project overlay. */
+    #cpb-projects-view .cpb-topbar button {
+      -webkit-app-region: no-drag;
+      app-region: no-drag;
+    }
+    #cpb-native-path {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex: 0 1 auto;
+      min-width: 0;
+      max-width: min(42vw, 440px);
+      color: var(--color-text-secondary, color-mix(in srgb, currentColor 65%, transparent));
+      font-size: var(--text-conversation-title, 13px);
+      white-space: nowrap;
+      pointer-events: auto;
+      -webkit-app-region: no-drag;
+      app-region: no-drag;
+    }
+    #cpb-native-path button {
+      flex: none;
+      color: inherit;
+      font: inherit;
+      background: transparent;
+      border: 0;
+      border-radius: 5px;
+      cursor: pointer;
+      padding: 3px 5px;
+      -webkit-app-region: no-drag;
+      app-region: no-drag;
+    }
+    #cpb-native-path button:last-of-type {
+      flex: 0 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    #cpb-native-path button:is(:hover,:focus-visible) {
+      color: var(--color-text-primary, inherit);
+      background: color-mix(in srgb, currentColor 9%, transparent);
+    }
     .cpb-crumb {
       display: inline-flex;
       align-items: center;
@@ -645,6 +735,91 @@
       display: flex;
       flex-direction: column;
       gap: 6px;
+      transition: box-shadow 120ms ease;
+    }
+    .cpb-nc-card.drag-over {
+      box-shadow: #2C67C5 0px 0px 0px 1.5px, rgba(44, 103, 197, 0.14) 0px 4px 20px 0px !important;
+    }
+    .cpb-nc-media-strip {
+      display: none;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 2px 6px 4px;
+    }
+    .cpb-nc-media-strip.has-items {
+      display: flex;
+    }
+    .cpb-nc-media-chip {
+      position: relative;
+      width: 56px;
+      height: 56px;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid var(--cpb-border);
+      background: var(--cpb-card);
+      flex-shrink: 0;
+    }
+    .cpb-nc-media-chip img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .cpb-nc-media-del {
+      position: absolute;
+      top: 3px;
+      right: 3px;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      border: none;
+      background: rgba(20, 20, 19, 0.72);
+      color: #FFFFFF;
+      font-size: 12px;
+      line-height: 1;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+    }
+    .cpb-nc-media-del:hover {
+      background: rgba(20, 20, 19, 0.92);
+    }
+    .cpb-nc-add-wrap {
+      position: relative;
+      display: inline-flex;
+    }
+    .cpb-nc-add-menu {
+      position: absolute;
+      left: 0;
+      bottom: 34px;
+      min-width: 164px;
+      background: var(--cpb-surface);
+      border: 1px solid var(--cpb-border);
+      border-radius: 11px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.14);
+      padding: 4px;
+      display: none;
+      flex-direction: column;
+      z-index: 30;
+    }
+    .cpb-nc-add-menu.open {
+      display: flex;
+    }
+    .cpb-nc-add-menu button {
+      border: none;
+      background: transparent;
+      color: var(--cpb-ink);
+      text-align: left;
+      padding: 7px 10px;
+      border-radius: 7px;
+      font-size: 12.5px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .cpb-nc-add-menu button:hover {
+      background: var(--cpb-card);
     }
     #cpb-projects-view.cpb-dark .cpb-nc-card {
       background: #2A2A28;
@@ -1070,6 +1245,28 @@
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 12.5px;
     }
+    .cpb-md-link {
+      color: #2C67C5;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+    #cpb-projects-view.cpb-dark .cpb-md-link {
+      color: #7BAEE6;
+    }
+    .cpb-msg-imgs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 6px;
+    }
+    .cpb-msg-img {
+      max-width: 220px;
+      max-height: 160px;
+      border-radius: 10px;
+      border: 1px solid var(--cpb-border);
+      object-fit: cover;
+      display: block;
+    }
     .cpb-md-h1, .cpb-md-h2, .cpb-md-h3 {
       font-weight: 650;
       margin: 10px 0 4px;
@@ -1078,7 +1275,7 @@
     .cpb-reader-footer {
       position: relative;
       flex-shrink: 0;
-      padding: 6px 40px 20px;
+      padding: 8px 40px 26px;
       background: var(--cpb-bg);
     }
     .cpb-reader-footer::before {
@@ -1199,7 +1396,7 @@
 
     // Locate the native "项目" / "Projects" section header inside sidebar
     const headerNode = Array.from(aside.querySelectorAll('button, div, span')).find((el) => {
-      if (el.closest('#cpb-sidebar-proj-btn, [data-cpb-recent], #cpb-recent-fallback')) return false;
+      if (el.closest('#cpb-sidebar-proj-btn, [data-cpb-item], [data-cpb-pins], #cpb-recent-fallback')) return false;
       if (el.children.length > 0) return false;
       const txt = (el.textContent || '').trim();
       return txt === '项目' || txt === 'Projects';
@@ -1280,10 +1477,147 @@
   // buttons are inserted or removed. React retains ownership of native rows.
   let recentData = { conversations: [], nativeTimes: {} };
   let recentRequest = 0;
+  let observedThread = '';
+  const threadProjects = new Map();
+  function indexThreadProjects(data) {
+    threadProjects.clear();
+    for (const { name, dirPath, threadIds } of data.threadProjects || []) {
+      const project = { name, dirPath };
+      for (const id of threadIds) threadProjects.set(id, project);
+    }
+    // An older daemon can still supply the currently open project.
+    const current = data.activeProject;
+    if (current?.threadId && !threadProjects.has(current.threadId)) {
+      threadProjects.set(current.threadId, current);
+    }
+  }
   const nativeRowSelector = '[data-sidebar-archive-thread-id], [data-thread-id], a[href^="/local/"]';
 
+  const isEnglish = () => /^en/i.test(document.documentElement.lang || navigator.language);
+  const tr = (zh, en) => isEnglish() ? en : zh;
+  const actionNames = {
+    pin: ['置顶聊天', 'Pin chat'], unpin: ['取消置顶聊天', 'Unpin chat'],
+    archive: ['归档聊天', 'Archive chat'], restore: ['恢复', 'Restore'],
+  };
+  const nativeId = row => row.source === 'codex' ? row.id : row.primaryCodexId;
+  const sameRow = (a,b) => a.id === b.id && a.source === b.source;
+  const localPinned = row => (recentData.pinned || []).some(r => sameRow(r,row));
+  function nativeEntry(row) {
+    const id = nativeId(row);
+    if (!id) return null;
+    return [...(findSidebarAside()?.querySelectorAll('[data-sidebar-archive-thread-id]') || [])].find(el =>
+      el.dataset.sidebarArchiveThreadId === id &&
+      (!el.dataset.appActionSidebarThreadHostId || el.dataset.appActionSidebarThreadHostId === 'local') &&
+      !el.closest('[data-cpb-hidden-native-projects]'));
+  }
+  function findAction(el, action) {
+    return el && [...el.querySelectorAll('button[aria-label]')].find(b =>
+      actionNames[action].some(s => s.toLowerCase() === b.ariaLabel?.toLowerCase()));
+  }
+
+  const busyRows = new Set();
+  async function organize(row, action) {
+    const key = row.source + ':' + row.id;
+    if (busyRows.has(key)) return;
+    busyRows.add(key);
+    try {
+      // Never forward a click to a secondary thread, a title match or a remote host.
+      const entry = nativeEntry(row);
+      const native = action !== 'restore' && !localPinned(row) && entry;
+      if (row.nativePin && !entry && !localPinned(row)) {
+        throw new Error(tr('请展开侧栏置顶区操作这条聊天', 'Expand Pinned to manage this chat.'));
+      }
+      if (native) {
+        const control = findAction(entry, action);
+        if (!control || control.disabled || control.ariaDisabled === 'true' ||
+            entry.dataset.sidebarThreadActionsDisabled === 'true') {
+          throw new Error(tr('原生操作暂不可用，请稍后重试', 'Native action unavailable. Try again later.'));
+        }
+        control.click();
+      } else {
+        await rpc('setSidebarState', {id: row.id, source: row.source, action});
+        if (action === 'archive') showToast(tr('已归档，可在「项目 → 已归档」恢复', 'Archived. Restore under Projects → Archived.'));
+        if (action === 'restore') showToast(tr('已恢复对话', 'Chat restored'));
+      }
+      await refreshRecents();
+      if (state.open && state.level === 'detail' && !state.editingInst) {
+        await loadProjectDetail(state.activeDir, {silent:true});
+      }
+      if (state.open && state.level === 'grid' && state.showArchive) renderGrid();
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      busyRows.delete(key);
+    }
+  }
+
+  function rowActions(row, pinned) {
+    const group = document.createElement('span');
+    group.className = 'cpb-row-actions';
+    for (const action of [pinned ? 'unpin' : 'pin', 'archive']) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.cpbAction = action;
+      button.title = tr(...actionNames[action]);
+      button.setAttribute('aria-label', button.title);
+      const sample = [...document.querySelectorAll('aside [data-sidebar-archive-thread-id] button[aria-label]')]
+        .find(b => actionNames[action].includes(b.ariaLabel))?.querySelector('svg');
+      if (sample) button.appendChild(sample.cloneNode(true));
+      else {
+        const path = action === 'archive' ? 'M2 3h12v3H2zM3 6v7h10V6M6.5 8.5h3'
+          : 'M2 14l4-4M3 7l6 6 1-4 4-3-4-4-3 4z' + (pinned ? 'M2 2l12 12' : '');
+        button.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"><path d="' + path + '"/></svg>';
+      }
+      button.addEventListener('click', e => {
+        e.stopPropagation();
+        organize(row, action);
+      });
+      group.appendChild(button);
+    }
+    return group;
+  }
+
+  function sidebarRow(row, pinned = false) {
+    const wrapper = document.createElement('div');
+    wrapper.dataset.cpbItem = pinned ? 'pinned' : 'recent';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.dataset.cpbRecent = row.id;
+    btn.dataset.source = row.source;
+    btn.title = row.title;
+    const label = document.createElement('span');
+    label.textContent = row.title;
+    btn.appendChild(label);
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      openConversation(row, { recent: true });
+    });
+    wrapper.append(btn, rowActions(row, pinned));
+    return wrapper;
+  }
+
+  function mountPins(aside, heading, rows) {
+    if (!rows.length) return;
+    const section = [...aside.querySelectorAll('section')].find(s => /^(置顶|Pinned)/i.test(s.textContent.trim()));
+    const host = document.createElement('div');
+    host.dataset.cpbPins = '';
+    if (section) {
+      if (section.querySelector('h2 button[aria-expanded="false"]')) return;
+      section.appendChild(host);
+    } else {
+      const anchor = heading?.closest('section,h2') || aside.querySelector('#cpb-sidebar-proj-btn');
+      if (!anchor) return;
+      const title = document.createElement('div');
+      title.textContent = tr('置顶','Pinned');
+      title.style.cssText = 'padding:8px;opacity:.6';
+      host.appendChild(title);
+      (heading?.closest('section') || anchor).before(host);
+    }
+    for (const row of rows) host.appendChild(sidebarRow(row,true));
+  }
+
   function clearRecentRows() {
-    document.querySelectorAll('[data-cpb-recent], #cpb-recent-fallback').forEach((el) => el.remove());
+    document.querySelectorAll('[data-cpb-item], [data-cpb-pins], #cpb-recent-fallback').forEach((el) => el.remove());
     document.querySelectorAll('[data-cpb-folded-recent]').forEach((el) => el.removeAttribute('data-cpb-folded-recent'));
   }
   onCleanup(clearRecentRows);
@@ -1319,6 +1653,7 @@
         return;
       }
       if (recent) {
+        state.showArchive = false;
         state.open = true;
         state.activeDir = row.dirPath;
         state.editingInst = false;
@@ -1341,11 +1676,11 @@
     if (!aside) return;
     clearRecentRows();
     const { conversations, nativeTimes } = recentData;
-    if (!conversations.length) return;
+    const localPins = recentData.pinned || [];
     const heading = Array.from(aside.querySelectorAll('h2,h3,button,span,div,[role="heading"]')).find((el) =>
       !el.children.length && !el.closest(nativeRowSelector) &&
       /^(最近|最近对话|最近聊天|Recent|Recents|Recent chats|Recent conversations)$/i.test(el.textContent.trim()));
-    if (heading?.closest('[aria-expanded="false"]')) return;
+    const collapsed = heading?.closest('[aria-expanded="false"]');
     let section = heading?.closest('section');
     if (heading && !section) {
       section = heading.parentElement;
@@ -1360,7 +1695,9 @@
       if (el.closest('[data-cpb-hidden-native-projects]') || el.parentElement.closest(nativeRowSelector)) continue;
       const id = el.dataset.sidebarArchiveThreadId || el.dataset.threadId || el.getAttribute('href')?.split('/')[2];
       if (!id) continue;
-      if (section?.contains(el) && (heading.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+      if (el.dataset.appActionSidebarThreadPinned === 'true') {
+        pinned.add(id);
+      } else if (section?.contains(el) && (heading.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) {
         native.push({ el, id, time: nativeTimes[id] || 0 });
         nativeIds.add(id);
       } else if (/^(置顶|Pinned)/i.test(el.closest('section')?.textContent.trim() || '')) {
@@ -1370,16 +1707,19 @@
       }
     }
 
-    const additions = conversations.filter((row) => {
+    const pins = localPins.filter(r => !pinned.has(nativeId(r)));
+    mountPins(aside, heading, pins);
+    const additions = collapsed ? [] : conversations.filter((row) => {
       if (row.source === 'codex') return !nativeIds.has(row.id) && !pinned.has(row.id);
       return !row.linkedCodexIds.some((id) => pinned.has(id) || (!heading && nativeIds.has(id)));
     });
-    if (!additions.length) return;
-    const folded = new Set(additions.flatMap((row) => row.linkedCodexIds));
+    const folded = new Set([...additions, ...pins, ...(recentData.archived || [])]
+      .flatMap(row => row.source === 'codex' ? [row.id] : row.linkedCodexIds));
     for (const row of native) {
       if (folded.has(row.id)) row.el.setAttribute('data-cpb-folded-recent', '1');
     }
 
+    if (!additions.length) { updateRecentSelection(); return; }
     let fallback;
     if (!native.length) {
       const anchor = heading?.closest('button,h2,h3,[role="heading"]') || heading ||
@@ -1393,17 +1733,7 @@
 
     let tail = native.at(-1)?.el;
     for (const row of additions) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.dataset.cpbRecent = row.id;
-      btn.dataset.source = row.source;
-      btn.title = `${row.projectName} · ${row.title}`;
-      btn.innerHTML = `<span>${escapeHtml(row.title)}</span><small>${escapeHtml(row.projectName)}</small>`;
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        openConversation(row, { recent: true });
-      });
+      const btn = sidebarRow(row);
       const before = native.find((n) => !folded.has(n.id) && n.time < row.updatedAtMs);
       if (fallback) fallback.appendChild(btn);
       else if (before) before.el.before(btn);
@@ -1415,10 +1745,220 @@
     updateRecentSelection();
   }
 
+  // Preserve the native title button, menu and stored thread name. Only the
+  // visible label of the linked thread follows the bridge's sidebar alias.
+  const titleSelector = 'header.shell-header-controls button.conversation-header-control span.block.truncate';
+  const nativeTitles = new WeakMap();
+  const nativePath = document.createElement('nav');
+  nativePath.id = 'cpb-native-path';
+  nativePath.setAttribute('aria-label', tr('项目路径', 'Project path'));
+  nativePath.innerHTML = '<button type="button"></button><span aria-hidden="true">/</span>' +
+    '<button type="button"></button><span aria-hidden="true">/</span>';
+  const [allProjects, parentProject] = nativePath.querySelectorAll('button');
+  allProjects.textContent = tr('项目', 'Projects');
+  allProjects.onclick = () => {
+    state.showArchive = false;
+    openProjectsGrid();
+  };
+  parentProject.onclick = () => {
+    const project = threadProjects.get(getActiveCodexThreadIdFromRouter());
+    if (!project || project.dirPath !== parentProject.title) return;
+    openRequest++;
+    readerRequest++;
+    syncTheme();
+    syncSidebarGeometry();
+    state.showArchive = false;
+    state.open = true;
+    state.level = 'detail';
+    state.convFilter = 'all';
+    state.projects = [project, ...state.projects.filter(p => p.dirPath !== project.dirPath)];
+    viewEl.setAttribute('data-open', 'true');
+    ensureSidebarProjectsButton();
+    loadProjectDetail(project.dirPath).catch(err => showToast(err.message));
+  };
+  onCleanup(() => nativePath.remove());
+
+  function syncNativePath(anchor, id) {
+    const project = threadProjects.get(id);
+    if (!anchor || !project?.dirPath) {
+      if (nativePath.isConnected) nativePath.remove();
+      return;
+    }
+    if (parentProject.textContent !== project.name) parentProject.textContent = project.name;
+    if (parentProject.title !== project.dirPath) parentProject.title = project.dirPath;
+    if (nativePath.nextElementSibling !== anchor) anchor.before(nativePath);
+  }
+  function restoreTitle(label) {
+    const saved = nativeTitles.get(label);
+    if (saved && label.firstChild === saved.node && saved.node.data === label.dataset.cpbAlias) {
+      saved.node.data = saved.original;
+    }
+    nativeTitles.delete(label);
+    label.removeAttribute('data-cpb-alias');
+  }
+  // Mirror the actual local sidebar caption, including a rename that hasn't
+  // reached session_index.jsonl yet. Never match titles or mutate the composer.
+  function syncProjectTitles() {
+    if (!state.open || state.level !== 'detail') return;
+    const titles = new Map();
+    for (const entry of findSidebarAside()?.querySelectorAll('[data-sidebar-archive-thread-id]') || []) {
+      const host = entry.dataset.appActionSidebarThreadHostId;
+      if ((host && host !== 'local') || entry.closest('[data-cpb-hidden-native-projects],[data-cpb-folded-recent]')) continue;
+      const label = entry.querySelector('[data-thread-title] [data-marquee-content], [data-thread-title]');
+      const name = (label?.querySelector('[data-marquee-content]') || label)?.textContent.trim();
+      if (name && !/^# Files mentioned by the user:/i.test(name)) titles.set(entry.dataset.sidebarArchiveThreadId, name);
+    }
+    for (const el of viewEl.querySelectorAll('[data-cpb-conv-src="codex"]')) {
+      const id = el.dataset.cpbConvId;
+      const name = titles.get(id) || state.conversations.find(c => c.source === 'codex' && c.id === id)?.title;
+      const label = el.querySelector('.cpb-chat-title');
+      if (label && name && label.textContent !== name) label.textContent = name;
+    }
+  }
+
+  function syncThreadTitle() {
+    syncProjectTitles();
+    const id = getActiveCodexThreadIdFromRouter();
+    let anchor = null;
+    const aliases = recentData.aliases || recentData.conversations;
+    const row = id && aliases.find(r => r.source === 'antigravity' &&
+      (r.primaryCodexId === id || r.linkedCodexIds?.includes(id)));
+    const pinSelector = 'aside [data-app-action-sidebar-thread-pinned="true"] [data-thread-title] [data-marquee-content] span:only-child > span:only-child';
+    for (const label of document.querySelectorAll(titleSelector + ',' + pinSelector + ',[data-cpb-alias]')) {
+      const ownerId = label.closest('[data-sidebar-archive-thread-id]')?.dataset.sidebarArchiveThreadId;
+      let title = (ownerId ? aliases.find(r => r.linkedCodexIds?.includes(ownerId)) : row)?.title || '';
+      if (!ownerId && label.matches(titleSelector)) {
+        // Other panes can remain mounted under the same shell.
+        let matches = true;
+        let fiber = label[Object.keys(label).find(k => k.startsWith('__reactFiber$'))];
+        for (let depth = 0; fiber && depth < 32; depth++, fiber = fiber.return) {
+          const owner = fiber.memoizedProps?.threadId;
+          if (!owner) continue;
+          matches = owner === id || fiber.alternate?.memoizedProps?.threadId === id;
+          break;
+        }
+        if (!matches) title = '';
+        else if (!anchor && !label.isContentEditable) {
+          const button = label.closest('button');
+          // Keep the path outside the original dropdown and its event handlers.
+          anchor = button.parentElement.matches('.pointer-events-auto.no-drag') ? button.parentElement : button;
+        }
+      }
+      const node = label.firstChild;
+      if (!title || !label.matches(ownerId ? pinSelector : titleSelector) || label.isContentEditable ||
+          node?.nodeType !== Node.TEXT_NODE || label.childNodes.length !== 1) {
+        if (label.hasAttribute('data-cpb-alias')) restoreTitle(label);
+        continue;
+      }
+      const saved = nativeTitles.get(label);
+      if (!saved || saved.node !== node || node.data !== label.dataset.cpbAlias) {
+        nativeTitles.set(label, { node, original: node.data });
+      }
+      if (label.dataset.cpbAlias !== title) label.dataset.cpbAlias = title;
+      if (node.data !== title) node.data = title;
+    }
+    syncNativePath(anchor, id);
+    if (id !== observedThread && !document.hidden) {
+      observedThread = id;
+      if (id && !threadProjects.has(id)) refreshRecents();
+    }
+  }
+
+  // A historical Stop hook may have pushed the actual final answer into
+  // activity. Expand once, leaving manual disclosure controls usable.
+  const manualTurns = new Set();
+  const expandedButtons = new WeakSet();
+  const turnKey = t => t.closest('[data-content-search-turn-key]')?.dataset.contentSearchTurnKey;
+  const trackDisclosure = e => {
+    if (!e.isTrusted) return;
+    const turn = e.target.closest?.('[data-turn-disclosure-button]')?.closest('[data-turn-transcript]');
+    const key = turn && turnKey(turn);
+    if (!key) return;
+    manualTurns.add(key);
+    if (manualTurns.size > 500) manualTurns.delete(manualTurns.values().next().value);
+  };
+  document.addEventListener('click', trackDisclosure, true);
+  onCleanup(() => document.removeEventListener('click', trackDisclosure, true));
+
+  function syncTurn(turn) {
+    const button = turn.querySelector('[data-turn-disclosure-button]');
+    if (button && button.getAttribute('aria-expanded') === 'false' &&
+        turn.dataset.turnTranscript !== 'live' && !button.disabled &&
+        !expandedButtons.has(button) && !manualTurns.has(turnKey(turn))) {
+      expandedButtons.add(button);
+      button.click();
+    }
+    const hidden = new Set();
+    for (const row of turn.querySelectorAll('[data-transcript-key*="standalone:user-message"]')) {
+      const bubble = row.querySelector('[data-user-message-bubble]');
+      if (!/^〔bm-bridge (收尾检查|断链拦截)〕/.test(bubble?.textContent.trim() || '')) continue;
+      if (!/钩子反馈|Hook feedback/i.test(row.textContent.slice(bubble.textContent.length))) continue;
+      const region = row.closest('[data-turn-transcript] > [data-open]');
+      if (!region) continue;
+      hidden.add(region);
+      const last = turn.querySelector('[data-transcript-key="assistant-item"]');
+      const ack = last?.querySelector('[data-search-markdown] p');
+      if (ack && /^(已记|已记录|已补记)[。.]?$/.test(ack.textContent.trim()) &&
+          last.querySelectorAll('[data-search-markdown] p').length === 1 &&
+          !last.querySelector('ul,ol,pre,table') && (row.compareDocumentPosition(last) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+        const end = last.closest('[data-turn-transcript] > [data-open]');
+        if (end) hidden.add(end);
+      }
+    }
+    for (const el of turn.querySelectorAll('[data-cpb-memory-feedback]')) {
+      if (!hidden.has(el)) el.removeAttribute('data-cpb-memory-feedback');
+    }
+    for (const el of hidden) el.setAttribute('data-cpb-memory-feedback', '');
+  }
+
+  let pendingFrame = 0;
+  const pendingTurns = new Set();
+  function scheduleNativeSync(records) {
+    let headerChanged = false;
+    for (const rec of records) {
+      const parent = rec.target.nodeType === 1 ? rec.target : rec.target.parentElement;
+      if (!headerChanged && parent?.closest('header.shell-header-controls')) headerChanged = true;
+      if (rec.type === 'characterData' && !parent?.matches(titleSelector) && !parent?.closest('[data-thread-title]')) continue;
+      const turn = parent?.closest('[data-turn-transcript]');
+      if (turn) pendingTurns.add(turn);
+      for (const node of rec.addedNodes) {
+        if (node.nodeType !== 1 || turn) continue;
+        if (!headerChanged && (node.matches('header.shell-header-controls') ||
+            node.querySelector('header.shell-header-controls'))) headerChanged = true;
+        if (node.matches('[data-turn-transcript]')) pendingTurns.add(node);
+        node.querySelectorAll('[data-turn-transcript]').forEach(t => pendingTurns.add(t));
+      }
+    }
+    // A native title can mount during a frame. Insert its path in this
+    // mutation batch, before paint, even when a transcript frame is queued.
+    if (headerChanged) syncThreadTitle();
+    if (pendingFrame) return;
+    pendingFrame = requestAnimationFrame(() => {
+      pendingFrame = 0;
+      syncThreadTitle();
+      for (const turn of pendingTurns) if (turn.isConnected) syncTurn(turn);
+      pendingTurns.clear();
+      if (peerData.length) paintPeerTurns();
+      if (getActiveCodexThreadIdFromRouter() !== peerOwner) refreshPeerTurns();
+    });
+  }
+  const nativeObserver = new MutationObserver(scheduleNativeSync);
+  nativeObserver.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true,
+    attributeFilter: ['data-turn-transcript', 'aria-expanded', 'data-transcript-key'] });
+  scheduleNativeSync([{ target: document.body, addedNodes: [document.body] }]);
+  onCleanup(() => {
+    nativeObserver.disconnect();
+    cancelAnimationFrame(pendingFrame);
+    document.querySelectorAll('[data-cpb-alias]').forEach(restoreTitle);
+    document.querySelectorAll('[data-cpb-memory-feedback]').forEach(el => el.removeAttribute('data-cpb-memory-feedback'));
+  });
+
   function updateRecentSelection() {
+    syncThreadTitle();
+    if (getActiveCodexThreadIdFromRouter() !== peerOwner) refreshPeerTurns();
     const active = !state.open && getActiveCodexThreadIdFromRouter();
     for (const btn of document.querySelectorAll('[data-cpb-recent]')) {
-      const row = recentData.conversations.find((r) => r.id === btn.dataset.cpbRecent && r.source === btn.dataset.source);
+      const row = [...recentData.conversations, ...(recentData.pinned || [])].find((r) => r.id === btn.dataset.cpbRecent && r.source === btn.dataset.source);
       if (!row) continue;
       const selected = state.open
         ? state.level === 'reader' && state.activeConv?.id === row.id && state.activeConv.source === row.source
@@ -1430,11 +1970,15 @@
   async function refreshRecents() {
     if (document.hidden || !viewEl.isConnected) return;
     const request = ++recentRequest;
+    observedThread = getActiveCodexThreadIdFromRouter();
     try {
-      const data = await rpc('listRecentConversations');
+      const data = await rpc('listRecentConversations', { threadId: observedThread });
       if (request !== recentRequest || JSON.stringify(data) === JSON.stringify(recentData)) return;
       recentData = data;
+      indexThreadProjects(data);
       syncRecentRows();
+      syncThreadTitle();
+      refreshPeerTurns();
     } catch {
       // The daemon may be reconnecting. Retain the last successful snapshot.
     }
@@ -1442,14 +1986,39 @@
 
   // Clicking any OTHER sidebar item closes our projects overlay seamlessly
   const onDocClick = (e) => {
+    if (!e.isTrusted && e.target.closest?.('[data-sidebar-archive-thread-id] button:not([data-interactive-row-button])')) return;
     const aside = findSidebarAside();
     if (!aside) return;
-    if (aside.contains(e.target) && !e.target.closest('#cpb-sidebar-proj-btn, [data-cpb-recent]')) {
+    if (aside.contains(e.target) && !e.target.closest('#cpb-sidebar-proj-btn, [data-cpb-item]')) {
       closeProjectsView();
     }
   };
   document.addEventListener('click', onDocClick, true);
   onCleanup(() => document.removeEventListener('click', onDocClick, true));
+
+  // ------------------------------------------------------------------ Dispatch Message into Native Codex Composer
+  async function attachImagesToNativeComposer(tb, images) {
+    if (!tb || !Array.isArray(images) || !images.length) return 0;
+    const dt = new DataTransfer();
+    let count = 0;
+    for (const img of images) {
+      try {
+        if (img.file instanceof File) {
+          dt.items.add(img.file);
+          count += 1;
+        } else if (typeof img.dataUrl === 'string' && img.dataUrl.startsWith('data:')) {
+          const resp = await fetch(img.dataUrl);
+          const blob = await resp.blob();
+          dt.items.add(new File([blob], img.name || `image-${count + 1}.png`, { type: img.mimeType || blob.type || 'image/png' }));
+          count += 1;
+        }
+      } catch {}
+    }
+    if (!count) return 0;
+    tb.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+    await new Promise((r) => setTimeout(r, 380));
+    return count;
+  }
 
   // ------------------------------------------------------------------ Explicit new project chat
   function writeComposerText(tb, cc, text) {
@@ -1505,9 +2074,9 @@
     };
   }
 
-  async function startProjectChat(projectName, text) {
+  async function startProjectChat(projectName, text, images = []) {
     const clean = String(text || '').trim();
-    if (!clean) return { ok: false };
+    if (!clean && !images.length) return { ok: false };
     const aside = findSidebarAside();
     closeProjectsView();
     let startedInProject = false;
@@ -1568,7 +2137,7 @@
       return { ok: false };
     }
 
-    writeComposerText(tb, cc, clean);
+    if (clean) writeComposerText(tb, cc, clean); if (images.length) await attachImagesToNativeComposer(tb, images);
     await new Promise((r) => setTimeout(r, 200));
     const buttons = Array.from((tb.closest('form') || scope || document).querySelectorAll('button'));
     const sendBtn = buttons.find((b) => {
@@ -1614,18 +2183,27 @@
       rpc('listConversations', { dirPath }),
     ]);
     if (state.activeDir !== dirPath) return;
-    const signature = (c) => `${c.source}:${c.id}:${c.primaryCodexId}:${c.updatedAtMs}`;
+    const signature = (c) => `${c.source}:${c.id}:${c.primaryCodexId}:${c.updatedAtMs}:${c.localPin}:${c.nativePin}`;
     const prevSig = state.conversations.map(signature).join('|');
     const nextConvs = convRes.conversations || [];
     const nextSig = nextConvs.map(signature).join('|');
     const ctxChanged = !state.context || state.context.raw !== ctx.raw || (state.context.files?.length !== ctx.files?.length);
     state.context = ctx;
     state.conversations = nextConvs;
+    syncProjectTitles();
     const composerFocused = document.activeElement?.id === 'cpb-pd-composer';
     const changed = prevSig !== nextSig || (ctxChanged && !state.editingInst);
     if (state.level === 'detail' && (!silent || (!composerFocused && changed))) {
       render();
     }
+  }
+
+  function renderUserImagesHtml(images) {
+    if (!Array.isArray(images) || !images.length) return '';
+    return `<div class="cpb-msg-imgs">${images
+      .filter((img) => img && typeof img.dataUrl === 'string' && img.dataUrl.startsWith('data:image/'))
+      .map((img) => `<img class="cpb-msg-img" src="${escapeHtml(img.dataUrl)}" alt="${escapeHtml(img.name || 'image')}" />`)
+      .join('')}</div>`;
   }
 
   function renderMessageBubblesHtml(msgs, isAgy, pendingTurn = null) {
@@ -1638,7 +2216,7 @@
       .map((m) => {
         const body = renderLightweightMarkdown(m.text);
         if (m.role === 'user') {
-          return `<div class="cpb-msg-bubble cpb-msg-user"><div class="cpb-msg-body">${body}</div></div>`;
+          return `<div class="cpb-msg-bubble cpb-msg-user">${renderUserImagesHtml(m.images)}<div class="cpb-msg-body">${body}</div></div>`;
         }
         const roleLabel =
           m.origin === 'codex'
@@ -1650,36 +2228,64 @@
       })
       .join('');
     if (pendingTurn) {
-      html += `<div class="cpb-msg-bubble cpb-msg-user"><div class="cpb-msg-body">${renderLightweightMarkdown(pendingTurn.text)}</div></div>
+      html += `<div class="cpb-msg-bubble cpb-msg-user">${renderUserImagesHtml(pendingTurn.images)}<div class="cpb-msg-body">${renderLightweightMarkdown(pendingTurn.text)}</div></div>
         <div class="cpb-pending-row" role="status"><span class="cpb-pending-dot"></span>正在回复…</div>`;
     }
     return html;
   }
 
-  function buildNativeComposerHtml({ inputId, projectName, projectDir, placeholder, draft = '', showTopTray = true, local = false }) {
-    const nc = local ? null : readNativeComposerState();
-    const hasText = Boolean(String(draft || '').trim());
+  const stagedComposerImages = new Map(); // inputId -> Array<{ id, name, mimeType, dataUrl, file }>
+
+  function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('读取图片失败'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function buildNativeComposerHtml({ inputId, projectName, projectDir, placeholder, draft = '', showTopTray = true }) {
+    const nc = readNativeComposerState();
+    const staged = stagedComposerImages.get(inputId) || [];
+    const hasPayload = Boolean(String(draft || '').trim()) || staged.length > 0;
     const trayHtml = showTopTray
       ? `<div class="cpb-nc-tray">
           <span class="cpb-nc-tray-item">${SVG_COMPUTER}<span>此计算机</span></span>
           <button type="button" class="cpb-nc-tray-item clickable" data-cpb-nc-folder="1" title="${escapeHtml(projectDir || '')}">${SVG_FOLDER}<span>${escapeHtml(projectName || '选择项目')}</span></button>
         </div>`
       : '';
+    const mediaHtml = staged
+      .map(
+        (img) => `<div class="cpb-nc-media-chip" title="${escapeHtml(img.name)}">
+          <img src="${escapeHtml(img.dataUrl)}" alt="${escapeHtml(img.name)}" />
+          <button type="button" class="cpb-nc-media-del" data-cpb-rm-img="${escapeHtml(img.id)}" aria-label="移除图片">×</button>
+        </div>`
+      )
+      .join('');
     return `<div class="cpb-nc-outer" data-cpb-nc-root="1">
       ${trayHtml}
-      <div class="cpb-nc-card">
+      <div class="cpb-nc-card" data-cpb-nc-card="1">
+        <div class="cpb-nc-media-strip${staged.length ? ' has-items' : ''}" data-cpb-nc-media="1">${mediaHtml}</div>
         <textarea id="${inputId}" class="cpb-nc-input" rows="1" placeholder="${escapeHtml(placeholder || '随心输入')}">${escapeHtml(draft)}</textarea>
+        <input type="file" accept="image/*" multiple data-cpb-nc-img-picker="1" style="display:none;" />
         <div class="cpb-nc-bar">
           <div class="cpb-nc-left">
-            <button type="button" class="cpb-nc-icon-btn" data-cpb-nc-add="1" title="添加参考文件">${SVG_PLUS}</button>
-            ${local ? '<span class="cpb-nc-tray-item">Codex CLI · 默认配置</span>' : `<button type="button" class="cpb-nc-perm-btn" data-cpb-nc-perm="1" title="更改权限">${escapeHtml(nc.permText)}</button>`}
+            <div class="cpb-nc-add-wrap">
+              <button type="button" class="cpb-nc-icon-btn" data-cpb-nc-add="1" title="添加图片或项目参考文件">${SVG_PLUS}</button>
+              <div class="cpb-nc-add-menu" data-cpb-nc-add-menu="1">
+                <button type="button" data-cpb-add-img-opt="1">添加图片到本条消息</button>
+                <button type="button" data-cpb-add-ref-opt="1">添加项目参考文件</button>
+              </div>
+            </div>
+            <button type="button" class="cpb-nc-perm-btn" data-cpb-nc-perm="1" title="更改权限">${escapeHtml(nc.permText)}</button>
           </div>
           <div class="cpb-nc-right">
-            ${local ? '' : `<button type="button" class="cpb-nc-model-btn" data-cpb-nc-model="1" title="切换模型与推理档位">
+            <button type="button" class="cpb-nc-model-btn" data-cpb-nc-model="1" title="切换模型与推理档位">
               <span>${escapeHtml(nc.modelMain)}</span>${nc.modelEffort ? `<span class="cpb-nc-effort">${escapeHtml(nc.modelEffort)}</span>` : ''}
             </button>
-            <button type="button" class="cpb-nc-icon-btn" data-cpb-nc-mic="1" title="听写">${SVG_MIC}</button>`}
-            <button type="button" class="cpb-nc-action-btn" data-cpb-nc-action="1" data-mode="${hasText ? 'send' : 'voice'}" title="${hasText ? '发送到 Codex' : '开始语音 / 输入后发送'}">${hasText ? SVG_SEND : SVG_VOICE}</button>
+            <button type="button" class="cpb-nc-icon-btn" data-cpb-nc-mic="1" title="听写">${SVG_MIC}</button>
+            <button type="button" class="cpb-nc-action-btn" data-cpb-nc-action="1" data-mode="${hasPayload ? 'send' : 'voice'}" title="${hasPayload ? '发送到 Codex' : '开始语音 / 输入或粘贴图片后发送'}">${hasPayload ? SVG_SEND : SVG_VOICE}</button>
           </div>
         </div>
       </div>
@@ -1688,23 +2294,86 @@
 
   function wireNativeComposer(rootEl, { inputId, onSubmit, onAddFile, onOpenFolder }) {
     if (!rootEl) return;
+    const cardEl = rootEl.querySelector('[data-cpb-nc-card]');
+    const mediaStrip = rootEl.querySelector('[data-cpb-nc-media]');
+    const imgPicker = rootEl.querySelector('[data-cpb-nc-img-picker]');
     const input = rootEl.querySelector(`#${inputId}`);
     const actionBtn = rootEl.querySelector('[data-cpb-nc-action]');
     const permBtnEl = rootEl.querySelector('[data-cpb-nc-perm]');
     const modelBtnEl = rootEl.querySelector('[data-cpb-nc-model]');
     const micBtnEl = rootEl.querySelector('[data-cpb-nc-mic]');
     const addBtnEl = rootEl.querySelector('[data-cpb-nc-add]');
+    const addMenuEl = rootEl.querySelector('[data-cpb-nc-add-menu]');
     const folderBtnEl = rootEl.querySelector('[data-cpb-nc-folder]');
+
+    const getStaged = () => stagedComposerImages.get(inputId) || [];
+    const setStaged = (arr) => {
+      if (arr.length) stagedComposerImages.set(inputId, arr);
+      else stagedComposerImages.delete(inputId);
+      renderMediaStrip();
+      syncActionVisual();
+    };
+
+    const renderMediaStrip = () => {
+      if (!mediaStrip) return;
+      const list = getStaged();
+      mediaStrip.classList.toggle('has-items', list.length > 0);
+      mediaStrip.innerHTML = list
+        .map(
+          (img) => `<div class="cpb-nc-media-chip" title="${escapeHtml(img.name)}">
+            <img src="${escapeHtml(img.dataUrl)}" alt="${escapeHtml(img.name)}" />
+            <button type="button" class="cpb-nc-media-del" data-cpb-rm-img="${escapeHtml(img.id)}" aria-label="移除图片">×</button>
+          </div>`
+        )
+        .join('');
+      mediaStrip.querySelectorAll('[data-cpb-rm-img]').forEach((b) => {
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const rmId = b.getAttribute('data-cpb-rm-img');
+          setStaged(getStaged().filter((x) => x.id !== rmId));
+        });
+      });
+    };
+
+    const ingestImageFiles = async (files) => {
+      const imgFiles = Array.from(files || []).filter((f) => f && f.type && f.type.startsWith('image/'));
+      if (!imgFiles.length) return false;
+      const cur = [...getStaged()];
+      let added = 0;
+      for (const file of imgFiles) {
+        if (cur.length >= 8) {
+          showToast('单条消息最多附加 8 张图片');
+          break;
+        }
+        if (file.size > 12 * 1024 * 1024) {
+          showToast(`图片 ${file.name || ''} 超过 12 MB，已跳过`);
+          continue;
+        }
+        try {
+          const dataUrl = await readFileAsDataUrl(file);
+          cur.push({
+            id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            name: file.name || `screenshot-${cur.length + 1}.png`,
+            mimeType: file.type || 'image/png',
+            dataUrl,
+            file,
+          });
+          added += 1;
+        } catch {}
+      }
+      if (added > 0) setStaged(cur);
+      return added > 0;
+    };
 
     const syncActionVisual = () => {
       if (!input || !actionBtn) return;
-      const hasText = Boolean(input.value.trim());
-      const nextMode = hasText || !micBtnEl ? 'send' : 'voice';
-      if (!micBtnEl) actionBtn.disabled = !hasText;
+      const hasPayload = Boolean(input.value.trim()) || getStaged().length > 0;
+      const nextMode = hasPayload ? 'send' : 'voice';
+      actionBtn.disabled = false;
       if (actionBtn.getAttribute('data-mode') !== nextMode) {
         actionBtn.setAttribute('data-mode', nextMode);
         actionBtn.innerHTML = nextMode === 'send' ? SVG_SEND : SVG_VOICE;
-        actionBtn.title = hasText ? '发送到 Codex' : '输入内容后发送';
+        actionBtn.title = hasPayload ? '发送到 Codex' : '开始语音 / 输入或粘贴图片后发送';
       }
       input.style.height = 'auto';
       input.style.height = `${Math.min(190, Math.max(38, input.scrollHeight))}px`;
@@ -1721,37 +2390,106 @@
       }, 360);
     };
 
+    const submitNow = () => {
+      const val = (input?.value || '').trim();
+      const imgs = [...getStaged()];
+      if (!val && !imgs.length) return false;
+      setStaged([]);
+      onSubmit(val, imgs);
+      return true;
+    };
+
+    renderMediaStrip();
     if (input) {
       syncActionVisual();
       input.addEventListener('input', syncActionVisual);
       input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && input.value.trim()) {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && (input.value.trim() || getStaged().length > 0)) {
           e.preventDefault();
           e.stopPropagation();
-          onSubmit(input.value.trim());
+          submitNow();
+        }
+      });
+      input.addEventListener('paste', async (e) => {
+        const items = e.clipboardData?.items ? Array.from(e.clipboardData.items) : [];
+        const imgFiles = [];
+        for (const it of items) {
+          if (it.kind === 'file' && it.type && it.type.startsWith('image/')) {
+            const f = it.getAsFile();
+            if (f) imgFiles.push(f);
+          }
+        }
+        if (!imgFiles.length && e.clipboardData?.files?.length) {
+          for (const f of Array.from(e.clipboardData.files)) {
+            if (f.type && f.type.startsWith('image/')) imgFiles.push(f);
+          }
+        }
+        if (imgFiles.length) {
+          e.preventDefault();
+          await ingestImageFiles(imgFiles);
         }
       });
     }
 
-    actionBtn?.addEventListener('click', () => {
-      const val = (input?.value || '').trim();
-      if (val) {
-        onSubmit(val);
-      } else if (!micBtnEl) {
-        input?.focus();
-      } else {
-        const { voiceBtn } = findNativeComposerControls();
-        if (voiceBtn) {
-          closeProjectsView();
-          voiceBtn.click();
-        } else {
+    if (cardEl) {
+      cardEl.addEventListener('dragover', (e) => {
+        if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files')) {
+          e.preventDefault();
+          cardEl.classList.add('drag-over');
+        }
+      });
+      cardEl.addEventListener('dragleave', (e) => {
+        if (!cardEl.contains(e.relatedTarget)) cardEl.classList.remove('drag-over');
+      });
+      cardEl.addEventListener('drop', async (e) => {
+        cardEl.classList.remove('drag-over');
+        const files = e.dataTransfer?.files;
+        if (!files || !files.length) return;
+        const hasImg = Array.from(files).some((f) => f.type && f.type.startsWith('image/'));
+        if (hasImg) {
+          e.preventDefault();
+          await ingestImageFiles(files);
           input?.focus();
         }
+      });
+    }
+
+    imgPicker?.addEventListener('change', async () => {
+      if (imgPicker.files?.length) {
+        await ingestImageFiles(imgPicker.files);
+        imgPicker.value = '';
+        input?.focus();
       }
     });
 
-    addBtnEl?.addEventListener('click', () => {
+    actionBtn?.addEventListener('click', () => {
+      if (submitNow()) return;
+      const { voiceBtn } = findNativeComposerControls();
+      if (voiceBtn) {
+        closeProjectsView();
+        voiceBtn.click();
+      } else {
+        input?.focus();
+      }
+    });
+
+    addBtnEl?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (addMenuEl) addMenuEl.classList.toggle('open');
+      else if (typeof onAddFile === 'function') onAddFile();
+    });
+    rootEl.querySelector('[data-cpb-add-img-opt]')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      addMenuEl?.classList.remove('open');
+      imgPicker?.click();
+    });
+    rootEl.querySelector('[data-cpb-add-ref-opt]')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      addMenuEl?.classList.remove('open');
       if (typeof onAddFile === 'function') onAddFile();
+    });
+    rootEl.addEventListener('click', () => {
+      addMenuEl?.classList.remove('open');
     });
     folderBtnEl?.addEventListener('click', () => {
       if (typeof onOpenFolder === 'function') onOpenFolder();
@@ -1859,6 +2597,7 @@
   }
 
   function closeProjectsView() {
+    state.showArchive = false;
     openRequest++;
     readerRequest++;
     state.open = false;
@@ -1905,7 +2644,37 @@
     else renderReader();
   }
 
+  function renderArchive() {
+    const archived = recentData.archived || [];
+    viewEl.innerHTML = `
+      <div class="cpb-scroll"><div class="cpb-grid-shell">
+        <div class="cpb-grid-header">
+          <button class="cpb-pill-btn" id="cpb-archive-back">‹ ${tr('项目','Projects')}</button>
+          <h1 class="cpb-h1">${tr('已归档','Archived')}</h1>
+          <button class="cpb-pill-btn" id="cpb-native-archive">${tr('Codex 原生归档','Codex archives')} ↗</button>
+        </div>
+        <p class="cpb-muted-note">${tr('这里可以恢复本机归档的对话。已关联的原生聊天请到「Codex 原生归档」恢复。','Restore local chats here. For native chats, open Codex archives.')}</p>
+        ${archived.map((row,i) => `<div class="cpb-archived-row">
+          <span>${escapeHtml(row.title)}</span>
+          <button class="cpb-pill-btn" data-cpb-restore="${i}">${tr(...actionNames.restore)}</button>
+        </div>`).join('') || `<p class="cpb-muted-note">${tr('暂无本机归档','No locally archived chats')}</p>`}
+      </div></div>`;
+    viewEl.querySelector('#cpb-archive-back').onclick = () => { state.showArchive = false; renderGrid(); };
+    viewEl.querySelector('#cpb-native-archive').onclick = async () => {
+      try {
+        const router = findCodexRouter();
+        if (!router) throw new Error();
+        await router.navigate('/settings/archived-chats');
+        closeProjectsView();
+      } catch { showToast(tr('请从设置中的数据控制打开已归档聊天', 'Open archived chats in Settings → Data controls')); }
+    };
+    viewEl.querySelectorAll('[data-cpb-restore]').forEach(btn => {
+      btn.onclick = () => organize(archived[Number(btn.dataset.cpbRestore)], 'restore');
+    });
+  }
+
   function renderGrid() {
+    if (state.showArchive) return renderArchive();
     updateRecentSelection();
     const q = state.searchQuery.trim().toLowerCase();
     const filtered = state.projects
@@ -1947,6 +2716,7 @@
               <button type="button" class="cpb-pill-btn" id="cpb-grid-sort">
                 ${SVG_SORT}<span>${state.sortMode === 'recent' ? '最近活跃' : '按名称'}</span>
               </button>
+              <button type="button" class="cpb-pill-btn" id="cpb-archive">${tr('已归档','Archived')}</button>
               <button type="button" class="cpb-pill-btn cpb-pill-btn-dark" id="cpb-grid-new">新建项目</button>
             </div>
           </div>
@@ -1955,6 +2725,12 @@
       </div>
     `;
 
+    viewEl.querySelector('#cpb-archive').onclick = async () => {
+      await refreshRecents();
+      if (!state.open || state.level !== 'grid') return;
+      state.showArchive = true;
+      renderArchive();
+    };
     const searchInput = viewEl.querySelector('#cpb-grid-search');
     if (searchInput) {
       if (hadFocus) {
@@ -2170,7 +2946,7 @@
     };
     wireNativeComposer(viewEl.querySelector('[data-cpb-nc-root]'), {
       inputId: 'cpb-pd-composer',
-      onSubmit: (text) => startProjectChat(proj.name, text),
+      onSubmit: (text, images) => startProjectChat(proj.name, text, images),
       onAddFile: triggerAddFiles,
       onOpenFolder: () => rpc('openPath', { targetPath: proj.dirPath }).catch(() => {}),
     });
@@ -2233,8 +3009,10 @@
       });
     });
 
+    syncProjectTitles();
     viewEl.querySelectorAll('[data-cpb-conv-id]').forEach((row, index) => {
       const conv = filteredConvs[index];
+      row.parentElement.appendChild(rowActions(conv, conv.localPin || conv.nativePin || !!findAction(nativeEntry(conv), 'unpin')));
       row.addEventListener('click', () => openConversation(conv));
       row.parentElement.querySelector('[data-cpb-history]')?.addEventListener('click', () =>
         openConversation(conv, { history: true }));
@@ -2287,8 +3065,7 @@
             inputId: 'cpb-followup-input',
             projectName: proj.name,
             projectDir: proj.dirPath,
-            placeholder: '和 Codex 一起工作',
-            local: true,
+            placeholder: '随心输入',
             draft: prevFollow,
             showTopTray: true,
           })}
@@ -2320,7 +3097,7 @@
 
     wireNativeComposer(viewEl.querySelector('[data-cpb-nc-root]'), {
       inputId: 'cpb-followup-input',
-      onSubmit: async (followUpText) => {
+      onSubmit: async (followUpText, images = []) => {
         const sendKey = conv.id;
         if (conv.loading || sending.has(sendKey) || state.pendingTurn) {
           showToast('请等待当前对话加载或回复完成');
@@ -2328,10 +3105,15 @@
         }
         const stillHere = () => state.open && state.level === 'reader' &&
           state.activeConv?.source === conv.source && state.activeConv?.id === conv.id;
+        const effectiveText = String(followUpText || '').trim();
+        const displayQuestion = effectiveText || '请查看我附上的图片并结合上下文回复。';
+        const imagePayload = Array.isArray(images)
+          ? images.map(({ name, mimeType, dataUrl }) => ({ name, mimeType, dataUrl }))
+          : [];
         sending.add(sendKey);
         try {
           const fresh = await rpc('readConversation', {
-            source: conv.source, id: conv.id, followUp: followUpText,
+            source: conv.source, id: conv.id, followUp: displayQuestion,
           });
           if (!stillHere()) return;
           if (fresh.id !== conv.id || fresh.source !== 'antigravity' ||
@@ -2345,10 +3127,10 @@
           }
           readerRequest++;
           state.activeConv = fresh;
-          state.pendingTurn = { text: followUpText };
+          state.pendingTurn = { text: displayQuestion, images: imagePayload };
           updateReaderMessages({ showLatest: true });
           const response = rpc('continueAntigravity', {
-            id: conv.id, dirPath: proj.dirPath, followUp: followUpText,
+            id: conv.id, dirPath: proj.dirPath, followUp: effectiveText, images: imagePayload,
           }, 16 * 60_000);
           refreshRecents();
           await response.finally(() => { refreshRecents(); });
@@ -2359,9 +3141,11 @@
         } catch (err) {
           if (stillHere()) {
             state.pendingTurn = null;
+            if (Array.isArray(images) && images.length) stagedComposerImages.set('cpb-followup-input', images);
+            renderReader();
             const input = viewEl.querySelector('#cpb-followup-input');
-            if (input && !input.value) {
-              input.value = followUpText;
+            if (input && !input.value && effectiveText) {
+              input.value = effectiveText;
               input.dispatchEvent(new Event('input', { bubbles: true }));
             }
             updateReaderMessages();
@@ -2398,6 +3182,7 @@
       return;
     }
     if (state.open && e.key === 'Escape' && !state.editingInst) {
+      if (state.showArchive) { state.showArchive = false; renderGrid(); return; }
       if (state.level === 'reader') {
         openRequest++;
         state.level = 'detail';
@@ -2413,6 +3198,99 @@
   window.addEventListener('keydown', onKeyDown, true);
   onCleanup(() => window.removeEventListener('keydown', onKeyDown, true));
 
+  // Remote transcript text is untrusted. Create text nodes and a small subset
+  // of Markdown without interpreting HTML, links, resources or commands.
+  function peerBlock(turns, sourceName) {
+    const box = document.createElement('div');
+    box.className = 'cpb-peer-history';
+    box.setAttribute('data-ag-i18n-ignore','1');
+    const add = (parent, tag, text) => {
+      const node = document.createElement(tag);
+      if (text != null) node.textContent = text;
+      parent.appendChild(node);
+      return node;
+    };
+    function inline(parent, text) {
+      for (const part of text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g)) {
+        if (part.startsWith('**') && part.endsWith('**')) add(parent,'strong',part.slice(2,-2));
+        else if (part.startsWith('`') && part.endsWith('`')) add(parent,'code',part.slice(1,-1));
+        else parent.appendChild(document.createTextNode(part));
+      }
+    }
+    for (const turn of turns) {
+      const item = add(box,'article');
+      const time = turn.at ? new Date(turn.at).toLocaleString([], {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}) : '';
+      add(item,'small',[sourceName(turn),time].filter(Boolean).join(' · '));
+      add(item,'div',turn.question).className = 'cpb-peer-question';
+      const body = add(item,'div');
+      let table, pre;
+      for (const line of turn.answer.split('\n')) {
+        if (line.startsWith('```')) { pre = pre ? null : add(body,'pre'); continue; }
+        if (pre) { pre.appendChild(document.createTextNode(line+'\n')); continue; }
+        if (/^\|.*\|\s*$/.test(line)) {
+          if (/^[\s|:-]+$/.test(line)) continue;
+          table ||= add(body,'table');
+          const tr = add(table,'tr');
+          for (const col of line.trim().slice(1,-1).split('|')) inline(add(tr,'td'),col.trim());
+          continue;
+        }
+        table = null;
+        if (!line.trim()) continue;
+        const p = add(body, /^#{1,6} /.test(line) ? 'h4' : 'p');
+        inline(p,line.replace(/^#{1,6} /,'').replace(/^[-*] /,'• '));
+      }
+    }
+    return box;
+  }
+  let peerPending = false;
+  let peerOwner = '';
+  let peerData = [];
+  const peerNodes = new Map();
+  function clearPeerNodes(keep = new Set()) {
+    for (const [key, entry] of peerNodes) if (!keep.has(key)) {
+      entry.node.remove();
+      peerNodes.delete(key);
+    }
+  }
+  function paintPeerTurns() {
+    if (!peerData.length || peerOwner !== getActiveCodexThreadIdFromRouter()) return clearPeerNodes();
+    const keep = new Set();
+    for (const block of peerData) {
+      const anchor = block.before || block.after;
+      if (!anchor || !/^[\w-]+$/.test(anchor)) continue;
+      const host = document.querySelector('[data-content-search-turn-key="'+anchor+'"]');
+      if (!host || host.querySelector('[data-response-update-thread]')?.dataset.responseUpdateThread !== peerOwner) continue;
+      const key = (block.before ? 'before:' : 'after:') + anchor;
+      keep.add(key);
+      const old = peerNodes.get(key);
+      if (old?.host===host && old.node.isConnected && old.block===block) continue;
+      old?.node.remove();
+      const node = peerBlock(block.turns,t=>t.origin==='codex' ? 'Codex' : 'Antigravity');
+      const viewport = host.closest('.thread-scroll-container');
+      const bottom = viewport && viewport.scrollHeight-viewport.scrollTop-viewport.clientHeight<80;
+      if (block.before) host.prepend(node);
+      else host.appendChild(node);
+      peerNodes.set(key,{host,node,block});
+      if (bottom && !block.before) viewport.scrollTop=viewport.scrollHeight;
+    }
+    clearPeerNodes(keep);
+  }
+  async function refreshPeerTurns() {
+    const id = getActiveCodexThreadIdFromRouter();
+    if (id !== peerOwner) { clearPeerNodes(); peerOwner=id; peerData=[]; }
+    if (!id || peerPending || document.hidden ||
+        !recentData.aliases?.some(r=>r.linkedCodexIds?.includes(id))) return;
+    peerPending = true;
+    try {
+      const data = await rpc('linkedTimeline',{id},8000);
+      if (!viewEl.isConnected || id !== getActiveCodexThreadIdFromRouter() || !Array.isArray(data)) return;
+      if (JSON.stringify(peerData)!==JSON.stringify(data)) peerData=data;
+      paintPeerTurns();
+    } catch {} finally { peerPending=false; }
+  }
+  const peerTimer = setInterval(refreshPeerTurns,3000);
+  onCleanup(()=>{clearInterval(peerTimer);clearPeerNodes();});
+
   const domObserver = new MutationObserver((changes) => {
     syncTheme();
     ensureSidebarProjectsButton();
@@ -2421,16 +3299,16 @@
     const sidebarChanged = changes.some((change) => {
       if (!aside.contains(change.target) && !change.target.contains(aside)) return false;
       if (change.type === 'attributes') {
-        return ['aria-expanded', 'data-sidebar-archive-thread-id', 'data-thread-id'].includes(change.attributeName);
+        return ['aria-expanded', 'data-app-action-sidebar-thread-pinned', 'data-sidebar-archive-thread-id', 'data-thread-id'].includes(change.attributeName);
       }
       return [...change.addedNodes, ...change.removedNodes].some((node) =>
-        !node.matches?.('[data-cpb-recent], #cpb-recent-fallback'));
+        !node.matches?.('[data-cpb-item], [data-cpb-pins], #cpb-recent-fallback'));
     });
     if (sidebarChanged) syncRecentRows();
   });
   domObserver.observe(document.documentElement, {
     childList: true, subtree: true, attributes: true,
-    attributeFilter: ['class', 'data-theme', 'aria-expanded', 'data-sidebar-archive-thread-id', 'data-thread-id'],
+    attributeFilter: ['class', 'data-theme', 'aria-expanded', 'data-app-action-sidebar-thread-pinned', 'data-sidebar-archive-thread-id', 'data-thread-id'],
   });
   onCleanup(() => domObserver.disconnect());
 

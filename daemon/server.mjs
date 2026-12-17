@@ -8,9 +8,12 @@ import {
   getProjectsChatStats,
   listProjectConversations,
   listRecentConversations,
+  linkedTimeline,
   readUnifiedConversation,
 } from '../lib/cross-chat.mjs';
 import { continueAntigravity, pendingContinuation } from '../lib/continuations.mjs';
+import { startMacCodexBootstrap } from '../lib/mac-bootstrap.mjs';
+import { setSidebarState } from '../lib/sidebar-state.mjs';
 import { linkThreads } from '../lib/thread-links.mjs';
 import { openPathInOS, pickFilesMacOS, pickFolderMacOS, revealInFinder } from '../lib/macos-picker.mjs';
 import { getDefaultPaths, normalizeDirPath } from '../lib/paths.mjs';
@@ -153,10 +156,15 @@ async function handleRpc(action, params = {}) {
       return { ok: await revealInFinder(params.targetPath) };
     case 'openPath':
       return { ok: await openPathInOS(params.targetPath) };
+    case 'setSidebarState':
+      return setSidebarState(params, PATHS);
     case 'listRecentConversations':
-      return listRecentConversations(listUnifiedProjects(), PATHS, (id) => pendingContinuation(id)?.startedAt);
+      return listRecentConversations(listUnifiedProjects(), PATHS, (id) => pendingContinuation(id)?.startedAt,
+        undefined, params.threadId);
     case 'listConversations':
       return { conversations: listProjectConversations(params.dirPath) };
+    case 'linkedTimeline':
+      return linkedTimeline('codex', params.id);
     case 'readConversation': {
       const conv = readUnifiedConversation(params.source, params.id);
       if (!conv) throw new Error('Conversation not found');
@@ -357,3 +365,17 @@ safeSync('boot');
 setInterval(() => safeSync('timer'), SYNC_INTERVAL_MS);
 pollCdp();
 setInterval(pollCdp, POLL_INTERVAL_MS);
+const macBootstrap = startMacCodexBootstrap({
+  cdpPort: CDP_PORT,
+  codexHome: PATHS.codexHome,
+  stateDir: PATHS.bridgeStateDir,
+  log,
+  isAttached: () => attachedTargets.size > 0,
+  onBeforeRelaunch: () => safeSync('bootstrap'),
+  onAfterRelaunch: () => pollCdp(),
+});
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => {
+    macBootstrap.stop();
+  });
+}

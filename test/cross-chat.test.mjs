@@ -9,6 +9,7 @@ import {
   buildContinuationPrompt,
   buildSmartCodexPayload,
   getProjectsChatStats,
+  linkedTimeline,
   listProjectConversations,
   readAntigravityConversation,
   readCodexConversation,
@@ -183,10 +184,41 @@ test('cross-chat reads Antigravity + Codex conversations read-only and builds co
     assert.equal(unified.messages[2].text, '请直接输出最终结论');
     assert.equal(unified.messages[3].origin, 'codex');
 
+    const remote = linkedTimeline('codex', 'cdx-cont-1', overrides2);
+    assert.equal(remote[0].before, 'turn-1');
+    assert.equal(remote[0].turns[0].question, '完整问题');
+    const reverse = linkedTimeline('antigravity', 'agy-c1', overrides2);
+    assert.equal(reverse[0].turns[0].question, '请直接输出最终结论');
+    assert.equal(reverse[0].turns[0].answer, '最终结论：按 20% 计算即可。');
+    assert.deepEqual(linkedTimeline('codex', 'cdx-t1', overrides2), []);
+
     const plan = buildSmartCodexPayload(unified, '下一条纯追问', overrides2);
     assert.equal(plan.mode, 'resume');
     assert.equal(plan.targetCodexId, 'cdx-cont-1');
     assert.equal(plan.prompt, '下一条纯追问');
+
+    // Interleave a new exchange from each app after the first read. The two
+    // native hosts must each see just the other side and keep their own anchors.
+    const file = path.join(agyBrainDir,'agy-c1','.system_generated','logs','transcript_full.jsonl');
+    fs.writeFileSync(file, [
+      {type:'USER_INPUT', step_index:1, created_at:1, content:'A1'},
+      {type:'PLANNER_RESPONSE', created_at:2, content:'answer A1'},
+      {type:'USER_INPUT', step_index:3, created_at:5, content:'A2'},
+      {type:'PLANNER_RESPONSE', created_at:6, content:'answer A2'},
+    ].map(m=>JSON.stringify(m)).join('\n'));
+    const next = new DatabaseSync(codexThreadDb);
+    const insert = next.prepare('INSERT INTO thread_items VALUES (?, ?, ?, ?, ?, ?, ?)');
+    const add = (n, item) => insert.run('cdx-cont-1','turn-2','more'+n,n,n*1000,JSON.stringify(item),item.type);
+    add(7, {type:'userMessage',content:[{type:'text',text:'# Files mentioned by the user:\n## private.png\n## My request:\nC2'}]});
+    add(8, {type:'agentMessage',phase:'commentary',text:'checking'});
+    assert.equal(linkedTimeline('antigravity','agy-c1',overrides2).flatMap(b=>b.turns).length,1);
+    add(9, {type:'agentMessage',phase:'final_answer',text:'answer C2'});
+    add(10,{type:'agentMessage',phase:'final_answer',text:'已记。'});
+    next.close();
+    const mirror = source => linkedTimeline(source, source==='codex'?'cdx-cont-1':'agy-c1', overrides2)
+      .map(b=>[b.before,b.turns[0].question,b.turns[0].answer]);
+    assert.deepEqual(mirror('codex'),[['turn-1','A1','answer A1'],['turn-2','A2','answer A2']]);
+    assert.deepEqual(mirror('antigravity'),[['3','请直接输出最终结论','最终结论：按 20% 计算即可。'],[null,'C2','answer C2']]);
 
     assert.equal(cleanBridgeUserMessage('普通问题').text, '普通问题');
   } finally {

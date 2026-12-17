@@ -56,7 +56,7 @@ test('injected conversation reader', {
       }
       const project = { dirPath: '/project', name: '项目一' };
       const row = { dirPath: project.dirPath, projectName: project.name, source: 'antigravity',
-        id: 'agy', title: '反重力改造', linked: true, primaryCodexId: 'paired', linkedCodexIds: ['older', 'paired'] };
+        id: 'agy', title: '示例对话', linked: true, primaryCodexId: 'paired', linkedCodexIds: ['older', 'paired'] };
       const rows = [row,
         { ...row, id: 'solo', source: 'codex', title: '原生对话', linked: false, primaryCodexId: 'solo', linkedCodexIds: [] },
         { ...row, id: 'local', title: '未关联', linked: false, primaryCodexId: '', linkedCodexIds: [] },
@@ -64,6 +64,7 @@ test('injected conversation reader', {
       window.messages = Array.from({ length: 80 }, (_, i) => ({
         role: 'assistant', text: '历史消息 ' + i, origin: 'antigravity',
       }));
+      const localStates = new Map();
       window.__codexBridgeSend = (raw) => {
         const { id, action, params } = JSON.parse(raw);
         window.actions.push(action);
@@ -72,9 +73,21 @@ test('injected conversation reader', {
           window.messages.push({ role: 'user', text: params.followUp, origin: 'codex' },
             { role: 'assistant', text: '回答 ' + params.followUp, origin: 'codex' });
         }
+        if (action === 'setSidebarState') {
+          if (['archive','pin'].includes(params.action)) localStates.set(params.id, params.action);
+          else localStates.delete(params.id);
+        }
         const data = {
           listProjects: { projects: [project] },
-          listRecentConversations: { conversations: rows.map((r) =>
+          linkedTimeline: options.mirror,
+          listRecentConversations: {
+            threadProjects: options.threadProjects,
+            activeProject: options.path && ['paired','solo'].includes(params.threadId)
+              ? { ...project, threadId:params.threadId } : undefined,
+            aliases: options.mirror ? [row] : undefined,
+            pinned: rows.filter(r=>localStates.get(r.id)==='pin'),
+            archived: rows.filter(r=>localStates.get(r.id)==='archive'),
+            conversations: rows.filter(r=>!localStates.has(r.id)).map((r) =>
             options.legacy ? { ...r, primaryCodexId: undefined } : r), nativeTimes: {} },
           listConversations: { conversations: rows },
           readContext: { files: [] },
@@ -84,7 +97,8 @@ test('injected conversation reader', {
           },
         }[action];
         const deliver = () => window.__codexBridgeDeliver(JSON.stringify({ id, ok: true, data }));
-        if (options.delay && action === 'listConversations') window.deliver = deliver;
+        if (options.hold && action === 'listRecentConversations' && params.threadId !== 'other') window.deliver = deliver;
+        else if (options.delay && action === 'listConversations') window.deliver = deliver;
         else deliver();
       };
     }, options);
@@ -109,6 +123,210 @@ test('injected conversation reader', {
       window.originalEditor === document.querySelector('.ProseMirror'),
       window.actions.filter((a) => ['recordThreadLink', 'continueAntigravity'].includes(a))]), [0, 0, 0, true, []]);
   }
+
+  await t.test('project follows live sidebar rename by thread ID while preserving the draft', async t => {
+    const page = await mountBridge(t);
+    page.setDefaultTimeout(2200);
+    await page.evaluate(() => document.querySelector('aside').insertAdjacentHTML('afterbegin',
+      '<section><h2>置顶</h2><div data-sidebar-archive-thread-id="solo"><span data-thread-title><span data-marquee-content>侧栏名称</span></span></div></section>'));
+    await openProject(page);
+    const label = '[data-cpb-conv-id="solo"] .cpb-chat-title';
+    assert.equal(await page.textContent(label),'侧栏名称');
+    await page.fill('#cpb-pd-composer','未发送的文字');
+    await page.evaluate(() => { document.querySelector('[data-marquee-content]').firstChild.data='重命名后'; });
+    await page.waitForFunction(sel => document.querySelector(sel)?.textContent === '重命名后', label);
+    assert.equal(await page.inputValue('#cpb-pd-composer'),'未发送的文字');
+    assert.equal(await page.textContent('[data-cpb-conv-id="agy"] .cpb-chat-title'),'示例对话');
+  });
+
+  await t.test('local pin, unpin, archive and restore operate without opening a thread', async t => {
+    const page = await mountBridge(t);
+    page.setDefaultTimeout(2500);
+    const row = page.locator('[data-cpb-item]:has([data-cpb-recent="local"])');
+    const click = async name => {
+      await row.hover();
+      await row.locator('[data-cpb-action='+name+']').click();
+    };
+    await click('pin');
+    await page.waitForSelector('[data-cpb-pins] [data-cpb-recent="local"]');
+    await click('unpin');
+    await page.waitForSelector('[data-cpb-item=recent] [data-cpb-recent="local"]');
+    await click('archive');
+    await row.waitFor({state:'detached'});
+    await page.click('#cpb-sidebar-proj-btn');
+    await page.click('#cpb-archive');
+    await page.click('[data-cpb-restore]');
+    await row.waitFor();
+    assert.equal(await page.locator('[data-cpb-restore]').count(),0);
+    assert.deepEqual(await page.evaluate(()=>window.routes),[]);
+    await page.click('#cpb-native-archive');
+    assert.deepEqual(await page.evaluate(()=>window.routes),['/settings/archived-chats']);
+  });
+
+  await t.test('linked controls forward only to primary native buttons and never open a chat', async t => {
+    const page = await mountBridge(t);
+    page.setDefaultTimeout(2500);
+    await page.evaluate(()=>{
+      const entry=document.querySelector('[data-sidebar-archive-thread-id="paired"]');
+      window.forwarded=[];
+      for (const action of ['置顶聊天','归档聊天']) {
+        const b=document.createElement('button');
+        b.ariaLabel=action;
+        b.onclick=()=>window.forwarded.push(action);
+        entry.appendChild(b);
+      }
+    });
+    const row=page.locator('[data-cpb-item]:has([data-cpb-recent="agy"])');
+    await row.hover();
+    await row.locator('[data-cpb-action=pin]').click();
+    await row.locator('[data-cpb-action=archive]').click();
+    assert.deepEqual(await page.evaluate(()=>[window.forwarded,window.routes,window.actions.includes('setSidebarState')]),
+      [['置顶聊天','归档聊天'],[],false]);
+  });
+
+  await t.test('sidebar navigation and chat titles follow the native UI scale', async t => {
+    const page = await mountBridge(t);
+    for (const size of ['14px', '16px']) {
+      const styles = await page.evaluate(size => {
+        document.documentElement.style.setProperty('--font-ui-size', size);
+        return ['#cpb-sidebar-proj-btn .cpb-sb-left', '[data-cpb-recent] > span'].map(selector => {
+          const style = getComputedStyle(document.querySelector(selector));
+          return [style.fontSize, style.fontWeight];
+        });
+      }, size);
+      assert.deepEqual(styles, [[size, '430'], [size, '430']]);
+    }
+  });
+
+  await t.test('recent rows show only conversation titles, including on hover', async t => {
+    const page = await mountBridge(t);
+    const row = page.locator('[data-cpb-recent="agy"]');
+    assert.equal(await row.textContent(), '示例对话');
+    assert.equal(await row.getAttribute('title'), '示例对话');
+    assert.equal(await page.locator('[data-cpb-recent] small').count(), 0);
+  });
+
+  await t.test('first frame uses the destination project without waiting for a sidebar refresh', async t => {
+    const page = await mountBridge(t, {hold:true, threadProjects:[
+      {name:'项目一',dirPath:'/project',threadIds:['solo','paired','older']},
+      {name:'项目二',dirPath:'/second',threadIds:['pin']},
+    ]});
+    const samples = await page.evaluate(async () => {
+      const header = document.createElement('header');
+      header.className = 'shell-header-controls';
+      document.body.append(header);
+      const router = document.querySelector('aside').__reactFiber$test.memoizedProps.value.router;
+      const beforePaint = [];
+      for (const id of ['solo','paired','pin','unrelated','older']) {
+        await new Promise(resolve => requestAnimationFrame(() => {
+          router.navigate('/local/' + id);
+          header.innerHTML = '<button class="conversation-header-control"><span class="block truncate">原名</span></button>';
+          // React may replace the title inside an animation frame. A second
+          // animation frame would expose the bare title for one paint.
+          queueMicrotask(() => {
+            beforePaint.push(header.querySelector('#cpb-native-path button:last-of-type')?.textContent || '');
+            resolve();
+          });
+        }));
+      }
+      return beforePaint;
+    });
+    assert.deepEqual(samples,['项目一','项目一','项目二','','项目一']);
+    await page.click('#cpb-native-path button:last-of-type');
+    assert.equal(await page.textContent('.cpb-detail-shell h1'),'项目一');
+  });
+
+  await t.test('native and linked titles keep their menu, navigate to project and clear on route changes', async t => {
+    const page = await mountBridge(t,{path:true});
+    await page.evaluate(() => {
+      document.body.insertAdjacentHTML('beforeend',
+        '<header class="shell-header-controls"><div style="display:flex"><div class="pointer-events-auto no-drag"><button class="conversation-header-control"><span class="block truncate">原名</span></button></div></div></header>');
+      window.titleButton = document.querySelector('.conversation-header-control');
+      window.openedMenu = 0;
+      window.titleButton.onclick = () => window.openedMenu++;
+    });
+    const parent = page.locator('#cpb-native-path button:last-of-type');
+    for (const id of ['solo','agy']) {
+      await page.click('[data-cpb-recent="'+id+'"]');
+      await parent.waitFor();
+      assert.equal(await parent.textContent(),'项目一');
+      assert.equal(await parent.evaluate(el=>getComputedStyle(el).webkitAppRegion),'no-drag');
+      assert.equal(await page.textContent('.conversation-header-control'),id==='agy'?'示例对话':'原名');
+      await parent.click();
+      assert.equal(await page.textContent('.cpb-detail-shell h1'),'项目一');
+      await page.keyboard.press('Alt+Shift+P');
+    }
+    await page.click('.conversation-header-control');
+    assert.deepEqual(await page.evaluate(()=>[window.openedMenu,window.sent,window.originalEditor.textContent]),[1,0,'我的草稿']);
+    await page.click('#cpb-native-path button:first-child');
+    await page.waitForSelector('.cpb-grid-shell');
+    await page.keyboard.press('Alt+Shift+P');
+    await page.evaluate(()=>{
+      document.querySelector('aside').__reactFiber$test.memoizedProps.value.router.navigate('/local/other');
+      document.body.append(document.createElement('div'));
+    });
+    await page.waitForSelector('#cpb-native-path',{state:'detached'});
+    assert.equal(await page.evaluate(()=>window.titleButton===document.querySelector('.conversation-header-control')),true);
+  });
+
+  await t.test('linked header follows sidebar and releases the native label on navigation', async t => {
+    const page = await mountBridge(t);
+    await page.evaluate(() => document.body.insertAdjacentHTML('beforeend',
+      '<header class="shell-header-controls"><button class="conversation-header-control"><span class="block truncate">原名</span></button></header>'));
+    await page.click('[data-cpb-recent="agy"]');
+    await page.waitForSelector('[data-cpb-alias="示例对话"]', {timeout: 2000});
+    assert.equal(await page.textContent('[data-cpb-alias]'), '示例对话');
+    await page.click('[data-cpb-recent="solo"]');
+    assert.equal(await page.locator('[data-cpb-alias]').count(), 0);
+    assert.equal(await page.textContent('header span'), '原名');
+  });
+
+  await t.test('past memory feedback never replaces an answer or hides real user text', async t => {
+    const page = await mountBridge(t);
+    await page.evaluate(() => {
+      document.body.insertAdjacentHTML('beforeend', `<div data-content-search-turn-key="turn">
+        <div data-turn-transcript="collapsed">
+          <button data-turn-disclosure-button aria-expanded="false">用时</button>
+          <div data-open="true" id="answer">完整答案</div>
+          <div data-open="true" id="real"><div data-transcript-key="activity-standalone:user-message:1"><div data-user-message-bubble>〔bm-bridge 收尾检查〕用户原文</div></div></div>
+          <div data-open="true" id="feedback"><div data-transcript-key="activity-standalone:user-message:2"><div data-user-message-bubble>〔bm-bridge 收尾检查〕提示</div>钩子反馈</div></div>
+          <div data-open="true" id="ack"><div data-transcript-key="assistant-item"><div data-search-markdown><p>已记。</p></div></div></div>
+        </div></div>`);
+      document.querySelector('[data-turn-disclosure-button]').onclick = function () {
+        this.setAttribute('aria-expanded', String(this.getAttribute('aria-expanded') !== 'true'));
+      };
+    });
+    await page.waitForSelector('[data-turn-disclosure-button][aria-expanded=true]', {timeout: 2000});
+    for (const id of ['answer','real']) assert.equal(await page.isVisible('#' + id), true);
+    for (const id of ['ack','feedback']) assert.equal(await page.isVisible('#' + id), false);
+    await page.click('[data-turn-disclosure-button]');
+    await page.evaluate(() => { document.querySelector('#ack p').textContent = '这是需要保留的回答'; });
+    await page.waitForSelector('#ack', {timeout: 2000});
+    assert.equal(await page.getAttribute('[data-turn-disclosure-button]', 'aria-expanded'), 'false');
+    await page.evaluate(() => window.__codexBridgeCleanup());
+    assert.equal(await page.isVisible('#feedback'), true);
+  });
+
+  await t.test('mirrors exchanges around the native turn, safely and only on the linked route', async t => {
+    const page = await mountBridge(t, {mirror: [
+      {before:'t1', turns:[{question:'earlier',answer:'<img src=x> **text**'}]},
+      {after:'t1', turns:[{question:'later',answer:'last'}]},
+    ]});
+    await page.evaluate(()=>{
+      document.querySelector('main').insertAdjacentHTML('afterbegin',
+        '<div data-content-search-turn-key="t1"><div data-response-update-thread="paired">original</div></div>');
+    });
+    await page.click('[data-cpb-recent="agy"]');
+    await page.waitForSelector('.cpb-peer-history strong');
+    assert.deepEqual(await page.locator('[data-content-search-turn-key] > *').evaluateAll(
+      els=>els.map(el=>el.querySelector('.cpb-peer-question')?.textContent || el.textContent)),
+      ['earlier','original','later']);
+    assert.equal(await page.locator('.cpb-peer-history img').count(),0);
+    await page.click('[data-cpb-recent="solo"]');
+    await page.waitForSelector('.cpb-peer-history',{state:'detached'});
+    assert.equal(await page.locator('.ProseMirror').textContent(),'我的草稿');
+    assert.equal(await page.evaluate(()=>window.sent+window.writes),0);
+  });
 
   for (const [name, id, target] of [['linked', 'agy', 'paired'], ['Codex', 'solo', 'solo']]) {
     await t.test(name + ' opens the saved native thread from Projects and Recents', async (t) => {
@@ -174,6 +392,29 @@ test('injected conversation reader', {
     await page.click('[data-cpb-conv-id="agy"]');
     assert.equal(await page.getAttribute('#cpb-projects-view', 'data-open'), 'false');
     assert.deepEqual(await page.evaluate(() => [window.rowClicks, window.news, window.sent]), [1, 0, 0]);
+  });
+
+  await t.test('titlebar buttons opt out of window dragging and return to the correct project', async t => {
+    const page = await mountBridge(t);
+    const checkButton = async selector => {
+      const button = page.locator(selector);
+      await button.waitFor();
+      assert.equal(await button.evaluate(el => getComputedStyle(el).webkitAppRegion), 'no-drag');
+    };
+    await page.click('[data-cpb-recent="local"]');
+    await page.waitForSelector('#cpb-followup-input');
+    for (const selector of ['#cpb-r-grid', '#cpb-r-detail', '#cpb-r-copy']) await checkButton(selector);
+    await page.click('#cpb-r-detail');
+    assert.equal(await page.textContent('.cpb-detail-shell h1'), '项目一');
+    await page.waitForSelector('[data-cpb-conv-id="local"]');
+    await checkButton('#cpb-back-grid');
+    await page.click('#cpb-back-grid');
+    await page.click('[data-cpb-open-dir]');
+    await page.click('[data-cpb-history]');
+    await checkButton('#cpb-r-detail');
+    await page.press('#cpb-r-detail', 'Enter');
+    assert.equal(await page.textContent('.cpb-detail-shell h1'), '项目一');
+    assert.deepEqual(await page.evaluate(() => [window.routes, window.sent]), [[], 0]);
   });
 
   await t.test('merged history is opt-in and read-only, with access to old drafts', async (t) => {

@@ -11,13 +11,13 @@ Zero-patch Codex Desktop project workbench (`AGENTS.md` editor + `.anti-claude/f
 - `lib/cross-chat.mjs`: Strictly read-only reader for Antigravity (`conversation_summaries.db` + `brain/<id>/.../transcript_full.jsonl`) and Codex (`state_5.sqlite` + `thread_history_1.sqlite` + `.jsonl`/`.jsonl.zst` rollout fallback), unified timeline merging (`readUnifiedConversation`), and delta-aware `buildSmartCodexPayload()`.
 - `daemon/server.mjs`: Background LaunchAgent (`com.codex-project-bridge.daemon`). Runs periodic 30s project sync and attaches over loopback CDP (`127.0.0.1:9229`) via `Runtime.addBinding` (`__codexBridgeSend`) to inject `daemon/client-inject.js`.
 - `daemon/client-inject.js`: Injects a 3-level Claude-style Projects workspace (`项目 >` sidebar entry, 2-col project cards, project detail with `AGENTS.md` / reference files / unified recents, and conversation reader with native-style composer + React Router `/local/<id>` & `composerController.setText` in-place continuation).
-- `scripts/launch-codex-cdp.sh` & `scripts/install.mjs`: Launches `/Applications/ChatGPT.app` via macOS LaunchServices with non-default `--user-data-dir=~/Library/Application Support/Codex-CDP` while keeping `CODEX_HOME=~/.codex`, and builds `~/Applications/Codex Workbench.app`.
+- `lib/mac-bootstrap.mjs` & `scripts/install.mjs`: Watches for fresh cold launches (`<= 35s`) of the official `/Applications/ChatGPT.app` (or `/Applications/Codex.app`) and seamlessly hands them off to loopback CDP (`127.0.0.1:9229`) with `--user-data-dir=~/Library/Application Support/Codex-CDP` while keeping `CODEX_HOME=~/.codex` — users open the official app directly with no wrapper app.
 
 ## Commands
 
 ```bash
 npm test                           # Run node:test unit suite
 npm run sync                       # Trigger one-shot bidirectional project sync
-node scripts/install.mjs install   # Install LaunchAgent + Codex Workbench.app + run initial sync
-node scripts/install.mjs doctor    # Check daemon, CDP, launcher, and project sync health
+node scripts/install.mjs install   # Install LaunchAgent + cold-boot auto-attach + run initial sync
+node scripts/install.mjs doctor    # Check daemon, CDP, CLI ephemeral support, and project sync health
 ```

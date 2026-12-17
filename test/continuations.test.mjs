@@ -125,3 +125,37 @@ test('CLI gets the prompt on stdin, runs ephemerally and only returns a complete
   await assert.rejects(runEphemeralCodex(params.dirPath, 'fail', cli), /failed after progress/);
   await assert.rejects(runEphemeralCodex(params.dirPath, 'x', cli + '-missing'), /找不到 Codex CLI/);
 });
+
+test('continueAntigravity saves pasted images, forwards -i flags, and restores thumbnails in unified reader', async (t) => {
+  const { paths, params } = fixture(t);
+  const { id } = params;
+  const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+  let receivedPaths = [];
+  await continueAntigravity(
+    { ...params, followUp: '看看截图', images: [{ name: 'shot.png', mimeType: 'image/png', dataUrl: tinyPng }] },
+    paths,
+    async (_dir, _prompt, _exe, imgPaths) => {
+      receivedPaths = imgPaths || [];
+      return '已看到截图内容';
+    }
+  );
+  assert.equal(receivedPaths.length, 1);
+  assert.equal(fs.existsSync(receivedPaths[0]), true);
+
+  // Also verify runEphemeralCodex passes -i <path>
+  const cli = path.join(params.dirPath, 'fake-codex-img');
+  fs.writeFileSync(cli, `#!/usr/bin/env node
+    const assert = require('node:assert/strict');
+    const argv = process.argv.slice(2);
+    assert.ok(argv.includes('-i'));
+    console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'img-ok' } }));
+    console.log(JSON.stringify({ type: 'turn.completed' }));
+  `, { mode: 0o700 });
+  assert.equal(await runEphemeralCodex(params.dirPath, 'check image', cli, receivedPaths), 'img-ok');
+
+  const conv = readUnifiedConversation('antigravity', id, paths);
+  const userMsg = conv.messages.find((m) => m.role === 'user' && m.text === '看看截图');
+  assert.ok(userMsg);
+  assert.equal(userMsg.images.length, 1);
+  assert.ok(userMsg.images[0].dataUrl.startsWith('data:image/png;base64,'));
+});

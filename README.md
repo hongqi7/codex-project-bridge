@@ -6,7 +6,7 @@ Built with Node.js `>= 22` ESM (`node:sqlite`, built-in `WebSocket`) and **zero 
 
 ## Features
 
-1. **Zero-Patch CDP Injection**: Never modifies `/Applications/ChatGPT.app` (`app.asar` / `webview.asar` / signature). Uses an isolated Chromium `--user-data-dir` (`~/Library/Application Support/Codex-CDP`) to satisfy Chromium 136+ remote debugging restrictions while sharing `CODEX_HOME=~/.codex`.
+1. **Zero-Patch Official App Auto-Attach (`lib/mac-bootstrap.mjs`)**: Never modifies `/Applications/ChatGPT.app` (`app.asar` / `webview.asar` / signature) and requires **no wrapper launcher app**. Just open the official Codex/ChatGPT app from Dock or Spotlight as usual — the background LaunchAgent detects a fresh cold launch (`<= 35s`), hands it off silently to loopback CDP (`127.0.0.1:9229`) with an isolated Chromium `--user-data-dir` (`~/Library/Application Support/Codex-CDP`) while keeping `CODEX_HOME=~/.codex` and the exact same official Dock icon.
 2. **Bidirectional Project Sync (`lib/project-sync.mjs`)**: Keeps Antigravity (`~/.gemini/config/projects/*.json`) and Codex (`~/.codex/state_5.sqlite`, `~/.codex/.codex-global-state.sqlite`, `~/.codex/config.toml`) aligned without deleting existing records or overwriting Codex metadata.
 3. **Shared Project Context (`lib/project-context.mjs`)**: Edits `<project>/AGENTS.md` and manages `<project>/.anti-claude/files/` while preserving Anti-Claude's managed reference block.
 4. **Unified Cross-App Conversations & 1:1 Thread Linking (`lib/cross-chat.mjs`, `lib/thread-links.mjs`)**:
@@ -16,6 +16,8 @@ Built with Node.js `>= 22` ESM (`node:sqlite`, built-in `WebSocket`) and **zero 
    - Antigravity conversations without a Codex link use `codex exec --ephemeral`. Follow-ups stay in the original project reader without creating a separate Codex thread. Only the project-level new chat composer starts a new desktop thread.
 
 5. **Sidebar Recents**. The bridge adds project shortcuts to **最近** for conversations among the 20 most recently active chats across projects and native Codex. New questions, saved replies, and incoming Antigravity updates move the same entry up. Shortcuts open the native thread when available. Native entries keep their place in the timeline, and linked conversations appear once. The sidebar refreshes on focus and every 4.5 seconds while visible.
+
+6. **Pin and archive**. Hover over a shortcut in Recents or a project to pin, unpin or archive it. When the matching native row is available, the bridge uses the primary Codex thread’s controls. Otherwise it keeps the status locally in `~/.codex/project-bridge/sidebar-state.json`. This file stores IDs, actions and timestamps only. Under **项目 → 已归档**, restore local chats directly or open **Codex 原生归档** for native chats. Local organization leaves the original Antigravity history untouched.
 
 ## File Layout
 

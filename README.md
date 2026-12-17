@@ -12,10 +12,10 @@ Built with Node.js `>= 22` ESM (`node:sqlite`, built-in `WebSocket`) and **zero 
 4. **Unified Cross-App Conversations & 1:1 Thread Linking (`lib/cross-chat.mjs`, `lib/thread-links.mjs`)**:
    - Read-only aggregation of Antigravity (`conversation_summaries.db` + `transcript_full.jsonl`) and Codex (`state_5.sqlite` + `thread_history_1.sqlite` + rollout `.jsonl`/`.jsonl.zst`).
    - 1:1 thread linking persisted in `~/.codex/project-bridge/thread-links.json` to fold paired continuation threads into a single unified timeline and strip internal handoff wrappers on display.
-   - Previously linked conversations resume their saved Codex thread. The bridge checks the native route and composer before sending. If it cannot verify the target, it stops and preserves the question.
+   - Codex conversations and linked conversations open directly in the existing native thread. Codex handles messages, drafts, attachments, live output and cancellation. The bridge does not submit follow-ups on your behalf.
    - Antigravity conversations without a Codex link use `codex exec --ephemeral`. Follow-ups stay in the original project reader without creating a separate Codex thread. Only the project-level new chat composer starts a new desktop thread.
 
-5. **Sidebar Recents**. The bridge adds project shortcuts to **最近** for conversations among the 20 most recently active chats across projects and native Codex. New questions, saved replies, and incoming Antigravity updates move the same entry up. Opening a shortcut returns to the latest messages in the project reader. Native entries keep their place in the timeline, and linked conversations appear once. The sidebar refreshes on focus and every 4.5 seconds while visible.
+5. **Sidebar Recents**. The bridge adds project shortcuts to **最近** for conversations among the 20 most recently active chats across projects and native Codex. New questions, saved replies, and incoming Antigravity updates move the same entry up. Shortcuts open the native thread when available. Native entries keep their place in the timeline, and linked conversations appear once. The sidebar refreshes on focus and every 4.5 seconds while visible.
 
 ## File Layout
 
@@ -54,13 +54,13 @@ node scripts/install.mjs doctor
 
 ## Continuing a synced conversation
 
-Open a conversation from **项目** or **最近** to see the latest message. While you scroll through older messages, background updates preserve your reading position. Click the active entry in **最近** to return to the bottom. **切到原生视图** opens the linked Codex chat in the desktop interface.
+Click a **双端** or **Codex** conversation in **项目** or **最近** to open its existing Codex thread. A failed lookup never starts a replacement thread. The native view shows what is stored in that Codex conversation.
 
-If your bridge daemon is already connected, it reloads changes to `daemon/client-inject.js` automatically. Keep your existing launch method for reader-only updates.
+To review Antigravity messages alongside Codex replies, choose **合并记录** beside the linked project conversation. This read-only view offers **复制上下文** and **打开 Codex**. New Antigravity text is not automatically inserted into native messages. If a previous version left a saved draft in this tab, **复制暂存草稿** copies it to the clipboard.
 
-In a linked conversation, the bridge waits briefly for the native send button to become ready and submits once. It recognizes a leftover question only when the matching reply has arrived and the native editor is unchanged. A failed send keeps the reader in place for a retry. Hover over **项目** in the sidebar to check the loaded bridge version.
+Antigravity-only conversations have no native thread. They open at the latest message in the project reader, where background updates respect your scroll position.
 
-For linked conversations the bridge temporarily saves a different native text draft in tab-scoped session storage. It sends only the project question and restores the draft after Codex clears the editor. If you switch threads or edit the native composer during the operation, use **取回原生草稿** in the original reader with an empty input to recover the text before closing the tab. Native attachments or embedded references must be handled in the native view to avoid sending them unintentionally.
+A connected daemon automatically reloads updates to its own `daemon/client-inject.js`. Hover over **项目** in the sidebar to check the loaded version (2.3.0). If you have multiple checkouts, the default macOS LaunchAgent points to the active daemon script in `ProgramArguments.1` of `~/Library/LaunchAgents/com.codex-project-bridge.daemon.plist`. Keep your existing launch method.
 
 For unlinked conversations the daemon uses the Codex CLI bundled in ChatGPT.app or Codex.app, then falls back to `codex` on its PATH. Check that `npm run doctor` reports `ephemeralSupported: true` and that the CLI is signed in. These turns use the CLI's model and permissions in the selected project. The desktop model and permission controls apply to linked native threads only.
 

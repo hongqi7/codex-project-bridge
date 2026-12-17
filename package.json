@@ -1,0 +1,14 @@
+{
+  "name": "codex-project-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-patch Codex Desktop project workbench, bidirectional Antigravity<->Codex project sync, and cross-app conversation reader.",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "sync": "node -e \"import('./lib/project-sync.mjs').then(m => console.log(JSON.stringify(m.syncProjects(), null, 2)))\"",
+    "daemon": "node daemon/server.mjs",
+    "install-agent": "node scripts/install.mjs install",
+    "doctor": "node scripts/install.mjs doctor"
+  }
+}

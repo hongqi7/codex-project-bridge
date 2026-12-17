@@ -2,7 +2,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '2.2.0';
+  const VERSION = '2.2.3';
   const GEN_ID = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   if (typeof window.__codexBridgeCleanup === 'function') {
     try { window.__codexBridgeCleanup(); } catch {}
@@ -168,11 +168,18 @@
       );
       if (rowBtn) rowBtn.click();
     }
+    // A route can change before React replaces the old thread's editor.
+    let previous;
     for (let i = 0; i < 20; i++) {
       await new Promise((r) => setTimeout(r, 120));
-      const cur = getActiveCodexThreadIdFromRouter();
-      const { tb } = findVisibleNativeComposer();
-      if (cur === safeId && tb && tb.getBoundingClientRect().width > 40) return true;
+      const { tb, cc } = findVisibleNativeComposer();
+      if (!isThreadEditor(safeId, tb, cc)) {
+        previous = null;
+        continue;
+      }
+      const text = composerText(tb, cc);
+      if (previous?.tb === tb && previous.cc === cc && previous.text === text) return true;
+      previous = { tb, cc, text };
     }
     return false;
   }
@@ -430,6 +437,7 @@
       cursor: pointer;
       transition: background-color 110ms ease;
     }
+    .cpb-pill-btn[hidden] { display: none; }
     .cpb-pill-btn:hover { background: var(--cpb-card); }
     .cpb-pill-btn-dark {
       background: var(--cpb-btn-dark-bg);
@@ -1257,6 +1265,7 @@
 
     btn = document.createElement('button');
     btn.id = 'cpb-sidebar-proj-btn';
+    btn.title = `Codex Project Bridge ${VERSION}`;
     btn.dataset.cpbGen = GEN_ID;
     btn.type = 'button';
     btn.setAttribute('data-active', state.open ? 'true' : 'false');
@@ -1287,7 +1296,10 @@
 
   function openRecentConversation(row) {
     if (state.open && state.level === 'reader' && state.activeConv?.source === row.source &&
-        state.activeConv.id === row.id) return;
+        state.activeConv.id === row.id) {
+      scrollReaderToLatest();
+      return;
+    }
     state.open = true;
     state.activeDir = row.dirPath;
     state.editingInst = false;
@@ -1299,7 +1311,7 @@
     viewEl.setAttribute('data-open', 'true');
     // The project list resolves legacy links before we read a paired conversation.
     const detail = loadProjectDetail(row.dirPath, { silent: true }).catch(() => {});
-    loadConversationReader(row.source, row.id, { fromRecent: true, ready: row.linkedCodexIds.length ? detail : null })
+    loadConversationReader(row.source, row.id, { ready: row.linkedCodexIds.length ? detail : null })
       .catch((err) => showToast(err.message));
   }
 
@@ -1415,10 +1427,103 @@
   onCleanup(() => document.removeEventListener('click', onDocClick, true));
 
   // ------------------------------------------------------------------ Dispatch Message into Native Codex Composer
+  function isThreadEditor(threadId, tb, cc) {
+    const owner = tb?.closest('[data-thread-id]')?.dataset.threadId;
+    return tb?.isConnected && getActiveCodexThreadIdFromRouter() === threadId &&
+      (!owner || owner === threadId) && (!cc?.view?.dom || cc.view.dom === tb);
+  }
+
+  // Placeholder widgets live outside the editor document.
+  function composerText(tb, cc) {
+    const doc = cc?.view?.state?.doc || tb.pmViewDesc?.node;
+    if (typeof doc?.textBetween === 'function' && doc.content) {
+      return doc.textBetween(0, doc.content.size, '\n', (node) =>
+        /^(hard_break|hardBreak)$/.test(node.type.name) ? '\n' : '\uFFFC');
+    }
+    if (typeof doc?.textContent === 'string') return doc.textContent;
+    const widgets = '.ProseMirror-widget, [contenteditable="false"][aria-hidden="true"]';
+    if (tb.querySelector(widgets)) {
+      const copy = tb.cloneNode(true);
+      copy.querySelectorAll(widgets).forEach((node) => node.remove());
+      if (!comparableText(copy.textContent)) return '';
+    }
+    return tb.innerText;
+  }
+
+  function comparableText(text) {
+    return text.replace(/[\u200B\uFEFF]/g, '').replace(/\u00A0/g, ' ').replace(/\r\n?/g, '\n').trim();
+  }
+
+  function writeComposerText(tb, cc, text) {
+    if (typeof cc?.setText === 'function') {
+      cc.setText(text);
+      return;
+    }
+    tb.focus();
+    const sel = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(tb);
+    sel.removeAllRanges();
+    sel.addRange(range);
+    if (!document.execCommand('insertText', false, text)) {
+      tb.textContent = text;
+      tb.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
+    }
+  }
+
+  // While a native draft is displaced, retain a recovery copy for this tab and
+  // thread. A route change or an intervening edit must never receive a restore.
+  function draftKey(threadId) {
+    return `cpb:native-drafts:${threadId}`;
+  }
+
+  function savedDrafts(threadId) {
+    if (!threadId) return [];
+    try {
+      const drafts = JSON.parse(sessionStorage.getItem(draftKey(threadId)) || '[]');
+      return Array.isArray(drafts) ? drafts.filter((text) => typeof text === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function storeDrafts(threadId, drafts) {
+    if (drafts.length) sessionStorage.setItem(draftKey(threadId), JSON.stringify(drafts));
+    else sessionStorage.removeItem(draftKey(threadId));
+  }
+
+  function syncDraftRecovery() {
+    const button = viewEl.querySelector('#cpb-recover-draft');
+    if (!button) return;
+    const threadId = state.activeConv?.primaryCodexId;
+    button.hidden = !threadId || sending.has('native') || !savedDrafts(threadId).length;
+    button.onclick = () => {
+      const input = viewEl.querySelector('#cpb-followup-input');
+      if (!input || sending.has('native') || state.activeConv?.primaryCodexId !== threadId) return;
+      if (input.value) return showToast('请先留空项目输入框，再取回草稿');
+      const drafts = savedDrafts(threadId);
+      if (!drafts.length) return;
+      input.value = drafts.pop();
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.focus();
+      storeDrafts(threadId, drafts);
+      syncDraftRecovery();
+    };
+  }
+
+  // A submitted prompt can linger after its reply. An edit (even retyping
+  // the same words) or a different ProseMirror document means it's a draft.
+  const nativeSubmissions = new WeakMap();
+  function forgetSubmission(event) {
+    nativeSubmissions.delete(event.target.closest?.('.ProseMirror'));
+  }
+  document.addEventListener('input', forgetSubmission, true);
+  onCleanup(() => document.removeEventListener('input', forgetSubmission, true));
+
   async function dispatchToCodexChat(projectName, text, opts = {}) {
     const clean = String(text || '').trim();
     if (!clean) return { ok: false };
-    const { targetCodexId, newChat = false, stillHere } = opts;
+    const { targetCodexId, newChat = false, stillHere, turn } = opts;
 
     const aside = findSidebarAside();
     if (!newChat) {
@@ -1481,9 +1586,12 @@
       await new Promise((r) => setTimeout(r, 260));
       ({ tb, cc, scope } = findVisibleNativeComposer());
     }
+    const sameEditor = () => {
+      const active = findVisibleNativeComposer();
+      return active.tb === tb && active.cc === cc && isThreadEditor(targetCodexId, tb, cc);
+    };
     const checkTarget = () => {
-      if (!newChat && (getActiveCodexThreadIdFromRouter() !== targetCodexId ||
-          !tb || findVisibleNativeComposer().tb !== tb || !tb.isConnected || !stillHere())) {
+      if (!newChat && (!sameEditor() || !stillHere())) {
         throw new Error('原对话或输入框已切换，已停止发送');
       }
     };
@@ -1494,48 +1602,96 @@
       return { ok: false };
     }
 
-    const visibleText = () => tb.innerText.trim().replace(/\n+/g, '\n');
-    if (!newChat && visibleText() && visibleText() !== clean.replace(/\n+/g, '\n')) {
-      throw new Error('原生对话有未发送的草稿，请先处理草稿');
+    const read = () => composerText(tb, cc);
+    const previous = nativeSubmissions.get(tb);
+    const residual = !newChat && previous?.threadId === targetCodexId &&
+      previous.turn?.answered && previous.doc === cc?.view?.state?.doc && previous.text === read();
+    const original = newChat || residual ? '' : read();
+    const originalDoc = residual ? null : cc?.view?.state?.doc;
+    const expected = comparableText(clean);
+    const matchesPrompt = () => comparableText(read()) === expected;
+    const preserve = Boolean(comparableText(original)) && comparableText(original) !== expected;
+    const hasAttachment = () => tb.closest('form')?.querySelector(
+      '[data-attachment], [aria-label^="移除附件"], [aria-label^="删除附件"], [aria-label^="Remove attachment" i]'
+    ) || tb.querySelector('img:not(.ProseMirror-separator), [data-attachment]');
+
+    if (!newChat && (original.includes('\uFFFC') || hasAttachment())) {
+      throw new Error('原生输入框含附件或引用，请先在原生视图处理，避免误发');
     }
-    if (cc && typeof cc.setText === 'function') {
-      cc.setText(clean);
-    } else {
-      tb.focus();
+    if (preserve) {
+      const drafts = savedDrafts(targetCodexId);
       try {
-        const sel = window.getSelection();
-        const range = document.createRange();
-        range.selectNodeContents(tb);
-        sel.removeAllRanges();
-        sel.addRange(range);
-        if (!document.execCommand('insertText', false, clean)) {
-          tb.textContent = clean;
-          tb.dispatchEvent(new InputEvent('input', { bubbles: true, data: clean, inputType: 'insertText' }));
-        }
+        storeDrafts(targetCodexId, [...drafts, original]);
       } catch {
-        tb.textContent = clean;
-        tb.dispatchEvent(new InputEvent('input', { bubbles: true, data: clean, inputType: 'insertText' }));
+        throw new Error('无法暂存原生草稿，已保留原文并停止发送');
       }
     }
 
-    // Wait briefly for React to swap voice button -> active Send button, then submit!
-    await new Promise((r) => setTimeout(r, 200));
-    checkTarget();
-    if (!newChat && !visibleText()) throw new Error('原生输入框未接收消息，请稍后再试');
-    const btnPool = Array.from((scope || document).querySelectorAll('button'));
-    const sendBtn = btnPool.find((b) => {
-      if (b.disabled || !b.getClientRects().length || viewEl.contains(b) || aside?.contains(b)) return false;
-      const lbl = (b.getAttribute('aria-label') || '').trim();
-      return ['发送', '发送消息', '提交', 'Send', 'Send message', 'Submit'].includes(lbl);
-    });
-    if (sendBtn) {
-      sendBtn.click();
-    } else if (cc && typeof cc.requestSubmitWhenReady === 'function') {
-      cc.requestSubmitWhenReady();
-    } else if (!newChat) {
-      throw new Error('原生对话尚未就绪，请稍后再试');
-    } else {
-      tb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+    let submitted = false;
+    try {
+      nativeSubmissions.delete(tb);
+      writeComposerText(tb, cc, clean);
+      // The button can still be disabled as the previous turn finishes.
+      // Wait for readiness, never retry a click or submit changed content.
+      let sendBtn;
+      for (let attempt = 0; ; attempt++) {
+        await new Promise((r) => setTimeout(r, attempt ? 75 : 200));
+        checkTarget();
+        if (!newChat && (!expected || !matchesPrompt() || hasAttachment())) {
+          throw new Error('原生输入内容已变化，已停止发送');
+        }
+        const buttons = Array.from((tb.closest('form') || scope || document).querySelectorAll('button'));
+        sendBtn = buttons.find((b) => {
+          if (!b.getClientRects().length || viewEl.contains(b) || aside?.contains(b)) return false;
+          const lbl = (b.getAttribute('aria-label') || '').trim();
+          return ['发送', '发送消息', '提交', 'Send', 'Send message', 'Submit'].includes(lbl);
+        });
+        if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') break;
+        if (newChat || attempt >= 20) {
+          if (!newChat && (sendBtn || typeof cc?.requestSubmitWhenReady !== 'function')) {
+            throw new Error('原生对话尚未就绪，请稍后再试');
+          }
+          sendBtn = null;
+          break;
+        }
+      }
+      if (!newChat && !preserve) {
+        nativeSubmissions.set(tb, { threadId: targetCodexId, turn, doc: cc?.view?.state?.doc, text: read() });
+      }
+      if (sendBtn) {
+        sendBtn.click();
+      } else if (typeof cc?.requestSubmitWhenReady === 'function') {
+        cc.requestSubmitWhenReady();
+      } else {
+        tb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+      }
+      submitted = true;
+    } finally {
+      // Only roll back our own edit. Never overwrite a new draft or restore
+      // before Codex consumes the prompt, even if the send button was clicked.
+      if (preserve || (!submitted && !newChat)) {
+        try {
+          for (let i = 0; submitted && i < 60 && sameEditor() && matchesPrompt(); i++) {
+            await new Promise((r) => setTimeout(r, 50));
+          }
+          if (sameEditor() && !hasAttachment() && (!comparableText(read()) || (!submitted && matchesPrompt()))) {
+            const view = cc?.view;
+            if (originalDoc?.content && view?.dispatch && view.state.tr) {
+              view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, originalDoc.content)
+                .setMeta('addToHistory', false));
+            } else {
+              writeComposerText(tb, cc, original);
+            }
+          }
+          if (preserve && sameEditor() && read() === original) {
+            const drafts = savedDrafts(targetCodexId);
+            if (drafts.at(-1) === original) storeDrafts(targetCodexId, drafts.slice(0, -1));
+          }
+        } catch {
+          // A failed restore must not turn a submitted message into a retry.
+          if (preserve) showToast('原生草稿已暂存，可在项目中取回');
+        }
+      }
     }
 
     setTimeout(refreshRecents, 500);
@@ -1582,6 +1738,12 @@
     }
   }
 
+  function pendingQuestionIndex(messages, turn) {
+    if (!turn || turn.local) return -1;
+    return messages.findIndex((msg, i) => i >= turn.baseMsgCount && msg.origin === 'codex' &&
+      msg.role === 'user' && comparableText(msg.text) === comparableText(turn.text));
+  }
+
   function renderMessageBubblesHtml(msgs, isAgy, pendingTurn = null) {
     const list = Array.isArray(msgs) ? msgs : [];
     if (!list.length && !pendingTurn) {
@@ -1604,21 +1766,13 @@
       })
       .join('');
     if (pendingTurn) {
-      const alreadyLanded = !pendingTurn.local && list.some(
-        (m, idx) => idx >= pendingTurn.baseMsgCount && m.role === 'user' && m.text.trim() === pendingTurn.text.trim()
-      );
-      const replyLanded = !pendingTurn.local && list.some(
-        (m, idx) => idx >= pendingTurn.baseMsgCount + 1 && m.role === 'assistant'
-      );
-      if (!alreadyLanded) {
+      if (pendingQuestionIndex(list, pendingTurn) < 0) {
         html += `<div class="cpb-msg-bubble cpb-msg-user"><div class="cpb-msg-body">${renderLightweightMarkdown(pendingTurn.text)}</div></div>`;
       }
-      if (!replyLanded) {
-        html += `<div class="cpb-pending-row">
-          <span><span class="cpb-pending-dot"></span>正在原对话中由 Codex 回复，完成后自动呈现在下方…</span>
-          ${pendingTurn.local ? '' : '<button type="button" class="cpb-pill-btn" data-cpb-peek-native="1" style="height:26px;font-size:12px;">切到原生视图看过程</button>'}
-        </div>`;
-      }
+      html += `<div class="cpb-pending-row">
+        <span><span class="cpb-pending-dot"></span>正在原对话中由 Codex 回复，完成后自动呈现在下方…</span>
+        ${pendingTurn.local ? '' : '<button type="button" class="cpb-pill-btn" data-cpb-peek-native="1" style="height:26px;font-size:12px;">切到原生视图看过程</button>'}
+      </div>`;
     }
     return html;
   }
@@ -1769,7 +1923,27 @@
   }
   onCleanup(clearPendingReplyWatch);
 
-  async function loadConversationReader(source, id, { silent = false, fromRecent = false, ready = null } = {}) {
+  function scrollReaderToLatest() {
+    const scroll = viewEl.querySelector('.cpb-reader-shell')?.parentElement;
+    if (scroll) scroll.scrollTop = scroll.scrollHeight;
+  }
+
+  function nearReaderBottom(scroll) {
+    return scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 100;
+  }
+
+  function updateReaderMessages({ showLatest = false } = {}) {
+    const shell = viewEl.querySelector('.cpb-reader-shell');
+    if (!shell) return renderReader({ showLatest });
+    const scroll = shell.parentElement;
+    const follow = showLatest || nearReaderBottom(scroll);
+    const top = scroll.scrollTop;
+    const conv = state.activeConv;
+    shell.innerHTML = renderMessageBubblesHtml(conv.messages, conv.source === 'antigravity', state.pendingTurn);
+    scroll.scrollTop = follow ? scroll.scrollHeight : top;
+  }
+
+  async function loadConversationReader(source, id, { silent = false, ready = null } = {}) {
     if (!silent) {
       clearPendingReplyWatch();
       state.pendingTurn = null;
@@ -1790,34 +1964,19 @@
     // Clear optimistic pending indicator once the new Codex assistant reply lands in DB
     if (data.dispatchPlan?.mode === 'in_place') {
       state.pendingTurn = data.pendingContinuation ? { ...data.pendingContinuation, local: true } : null;
-    } else if (state.pendingTurn && (data.messages || []).some((m, idx) =>
-      idx >= state.pendingTurn.baseMsgCount + 1 && m.origin === 'codex' && m.role === 'assistant')) {
-      state.pendingTurn = null;
-      clearPendingReplyWatch();
+    } else if (state.pendingTurn) {
+      const question = pendingQuestionIndex(data.messages, state.pendingTurn);
+      if (question >= 0 && data.messages.some((m, i) =>
+        i > question && m.origin === 'codex' && m.role === 'assistant')) {
+        state.pendingTurn.answered = true;
+        state.pendingTurn = null;
+        clearPendingReplyWatch();
+      }
     }
     if (!silent || prevTarget !== data.primaryCodexId) {
-      render();
-      if (fromRecent) {
-        const scroll = viewEl.querySelector('.cpb-scroll');
-        if (scroll) scroll.scrollTop = scroll.scrollHeight;
-      }
+      if (state.open) renderReader({ showLatest: !silent });
     } else if (changed || prevPending?.text !== state.pendingTurn?.text) {
-      // Patch message list in-place so follow-up textarea never loses focus or cursor
-      const shell = viewEl.querySelector('.cpb-reader-shell');
-      const scrollEl = viewEl.querySelector('.cpb-scroll');
-      if (shell) {
-        const nearBottom = scrollEl ? scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 100 : false;
-        const isAgy = data.source === 'antigravity';
-        shell.innerHTML = renderMessageBubblesHtml(data.messages || [], isAgy, state.pendingTurn);
-        shell.querySelector('[data-cpb-peek-native]')?.addEventListener('click', () => {
-          const cid = state.activeConv?.primaryCodexId;
-          closeProjectsView();
-          if (cid) navigateToCodexThread(cid);
-        });
-        if (scrollEl && nearBottom) scrollEl.scrollTop = scrollEl.scrollHeight;
-      } else {
-        render();
-      }
+      updateReaderMessages();
     }
   }
 
@@ -2211,7 +2370,11 @@
     });
   }
 
-  function renderReader() {
+  function renderReader({ showLatest = false } = {}) {
+    // Rebuilding the reader replaces its scroll container. Keep the reading
+    // position on background updates, even if the native binding changes.
+    const previous = viewEl.querySelector('.cpb-reader-shell')?.parentElement;
+    const readingTop = !showLatest && previous && !nearReaderBottom(previous) ? previous.scrollTop : null;
     updateRecentSelection();
     const proj = getActiveProject();
     const conv = state.activeConv || { source: 'antigravity', title: '', messages: [] };
@@ -2237,6 +2400,7 @@
           <span class="cpb-crumb-cur">${escapeHtml(conv.title || '历史对话')}</span>
         </nav>
         <div style="display:flex;gap:8px;">
+          <button hidden type="button" class="cpb-pill-btn" id="cpb-recover-draft" style="height:30px;font-size:12px;">取回原生草稿</button>
           ${conv.primaryCodexId ? `<button type="button" class="cpb-pill-btn" id="cpb-r-native" style="height:30px;font-size:12px;">切到原生视图</button>` : ''}
           <button type="button" class="cpb-pill-btn" id="cpb-r-copy" style="height:30px;font-size:12px;">复制上下文</button>
         </div>
@@ -2259,6 +2423,7 @@
       </div>
     `;
 
+    syncDraftRecovery();
     viewEl.querySelector('#cpb-r-grid')?.addEventListener('click', () => {
       clearPendingReplyWatch();
       state.pendingTurn = null;
@@ -2278,7 +2443,8 @@
       closeProjectsView();
       if (cid) navigateToCodexThread(cid);
     });
-    viewEl.querySelector('[data-cpb-peek-native]')?.addEventListener('click', () => {
+    viewEl.querySelector('.cpb-reader-shell')?.addEventListener('click', (event) => {
+      if (!event.target.closest('[data-cpb-peek-native]')) return;
       const cid = state.activeConv?.primaryCodexId;
       closeProjectsView();
       if (cid) navigateToCodexThread(cid);
@@ -2317,20 +2483,22 @@
             throw new Error('无法确认原对话，已停止发送');
           }
           const inputEl = viewEl.querySelector('#cpb-followup-input');
-          if (inputEl?.value.trim() === followUpText) inputEl.value = '';
+          if (inputEl?.value.trim() === followUpText) {
+            inputEl.value = '';
+            inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+          }
           readerRequest++;
           state.activeConv = fresh;
-          state.pendingTurn = { text: followUpText, baseMsgCount: fresh.messages.length, local };
-          renderReader();
-          const scrollEl = viewEl.querySelector('.cpb-scroll');
-          if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
+          const turn = { text: followUpText, baseMsgCount: fresh.messages.length, local };
+          state.pendingTurn = turn;
+          updateReaderMessages({ showLatest: true });
 
           if (local) {
-            const turn = rpc('continueAntigravity', {
+            const response = rpc('continueAntigravity', {
               id: conv.id, dirPath: proj.dirPath, followUp: followUpText,
             }, 16 * 60_000);
             refreshRecents();
-            await turn.finally(() => { refreshRecents(); });
+            await response.finally(() => { refreshRecents(); });
             if (stillHere()) {
               await loadConversationReader(conv.source, conv.id, { silent: true })
                 .catch(() => showToast('已保存回复，正在等待刷新'));
@@ -2338,14 +2506,14 @@
             return;
           }
 
-          await dispatchToCodexChat(proj.name, plan.prompt, { targetCodexId: plan.targetCodexId, stillHere });
+          await dispatchToCodexChat(proj.name, plan.prompt, { targetCodexId: plan.targetCodexId, stillHere, turn });
           if (plan.agyId) {
             await rpc('recordThreadLink', {
               agyId: plan.agyId, codexId: plan.targetCodexId, title: fresh.title,
               dirPath: proj.dirPath, syncedAgyCount: plan.agyMsgCount,
             }).catch(() => showToast('已提交，但未能更新同步进度'));
           }
-          if (!stillHere()) return;
+          if (!stillHere() || state.pendingTurn !== turn) return;
           clearPendingReplyWatch();
           const startedAt = Date.now();
           pendingReplyTimer = setInterval(() => {
@@ -2353,7 +2521,7 @@
               clearPendingReplyWatch();
               if (stillHere() && state.pendingTurn) {
                 state.pendingTurn = null;
-                renderReader();
+                updateReaderMessages();
                 showToast('暂未读到回复，请检查原生对话');
               }
               return;
@@ -2363,16 +2531,17 @@
         } catch (err) {
           if (stillHere()) {
             state.pendingTurn = null;
-            renderReader();
             const input = viewEl.querySelector('#cpb-followup-input');
             if (input && !input.value) {
               input.value = followUpText;
               input.dispatchEvent(new Event('input', { bubbles: true }));
             }
+            updateReaderMessages();
           }
           showToast(`发送失败：${err.message}`);
         } finally {
           sending.delete(sendKey);
+          syncDraftRecovery();
         }
       },
       onAddFile: async () => {
@@ -2385,6 +2554,12 @@
       },
       onOpenFolder: () => rpc('openPath', { targetPath: proj.dirPath }).catch(() => {}),
     });
+
+    // Size the composer before positioning the last message above it.
+    if (!conv.loading) {
+      if (readingTop === null) scrollReaderToLatest();
+      else viewEl.querySelector('.cpb-scroll').scrollTop = readingTop;
+    }
   }
 
   // ------------------------------------------------------------------ Keyboard & Observer Lifecycle

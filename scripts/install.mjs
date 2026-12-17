@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { codexExecutable } from '../lib/continuations.mjs';
 import { getDefaultPaths } from '../lib/paths.mjs';
 import { listUnifiedProjects, syncProjects } from '../lib/project-sync.mjs';
 
@@ -16,6 +17,7 @@ const PATHS = getDefaultPaths();
 const LABEL = 'com.codex-project-bridge.daemon';
 const PLIST_PATH = path.join(HOME, 'Library', 'LaunchAgents', `${LABEL}.plist`);
 const NODE_BIN = fs.existsSync('/opt/homebrew/bin/node') ? '/opt/homebrew/bin/node' : process.execPath;
+const DAEMON_PATH = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin';
 const DAEMON_SCRIPT = path.join(REPO_ROOT, 'daemon', 'server.mjs');
 const LAUNCHER_SH = path.join(REPO_ROOT, 'scripts', 'launch-codex-cdp.sh');
 const WORKBENCH_APP = path.join(HOME, 'Applications', 'Codex Workbench.app');
@@ -41,7 +43,7 @@ function makePlist() {
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>
-    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <string>${DAEMON_PATH}</string>
     <key>CODEX_CDP_PORT</key>
     <string>${CDP_PORT}</string>
   </dict>
@@ -131,8 +133,19 @@ async function cmdDoctor() {
     cdpActive = r.ok;
   } catch {}
   const unified = listUnifiedProjects();
+  const cli = codexExecutable();
+  let ephemeralSupported = false;
+  try {
+    const help = execFileSync(cli, ['exec', '--help'], {
+      encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'],
+      env: { ...process.env, PATH: process.platform === 'darwin' ? DAEMON_PATH : process.env.PATH },
+    });
+    ephemeralSupported = help.includes('--ephemeral');
+  } catch {}
   console.log(JSON.stringify({
     daemonAlive,
+    continuationCli: cli,
+    ephemeralSupported,
     pid,
     cdpPort: CDP_PORT,
     cdpActive,

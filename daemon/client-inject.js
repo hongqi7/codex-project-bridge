@@ -2,7 +2,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '2.1.0';
+  const VERSION = '2.1.1';
   const GEN_ID = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   if (typeof window.__codexBridgeCleanup === 'function') {
     try { window.__codexBridgeCleanup(); } catch {}
@@ -117,7 +117,6 @@
         const r = el.getBoundingClientRect();
         return r.width > 40 && r.height > 10;
       }) ||
-      tbs[tbs.length - 1] ||
       null;
     if (!tb) return { tb: null, cc: null, scope: null };
     let cc = null;
@@ -150,7 +149,7 @@
   function getActiveCodexThreadIdFromRouter() {
     const router = findCodexRouter();
     const p = String(router?.state?.location?.pathname || '');
-    const m = p.match(/^\/local\/([0-9a-f-]{16,})$/i);
+    const m = p.match(/^\/local\/([a-zA-Z0-9_-]+)\/?$/i);
     return m ? m[1] : '';
   }
 
@@ -158,11 +157,12 @@
     const safeId = String(codexId || '').trim();
     if (!safeId) return false;
     const router = findCodexRouter();
-    if (router) {
+    if (router && getActiveCodexThreadIdFromRouter() !== safeId) {
       try {
         await router.navigate(`/local/${safeId}`);
-      } catch {}
-    } else {
+      } catch { return false; }
+    } else if (!router) {
+      if (state.open) return false;
       const rowBtn = document.querySelector(
         `[data-sidebar-archive-thread-id="${CSS.escape(safeId)}"] button[data-interactive-row-button="true"]`
       );
@@ -174,7 +174,7 @@
       const { tb } = findVisibleNativeComposer();
       if (cur === safeId && tb && tb.getBoundingClientRect().width > 40) return true;
     }
-    return Boolean(findVisibleNativeComposer().tb);
+    return false;
   }
 
   function findNativeComposerControls() {
@@ -1264,20 +1264,16 @@
   async function dispatchToCodexChat(projectName, text, opts = {}) {
     const clean = String(text || '').trim();
     if (!clean) return { ok: false };
-    const { targetCodexId = '', keepViewOpen = false, linkMeta = null } = opts;
-
-    if (!keepViewOpen) {
-      closeProjectsView();
-    }
+    const { targetCodexId, newChat = false, stillHere } = opts;
 
     const aside = findSidebarAside();
-    const prevThreadId = getActiveCodexThreadIdFromRouter();
-
-    if (targetCodexId) {
-      // Resume existing paired/native Codex thread IN-PLACE — NEVER click "新聊天"!
-      await navigateToCodexThread(targetCodexId);
+    if (!newChat) {
+      if (!targetCodexId || !(await navigateToCodexThread(targetCodexId))) {
+        throw new Error('未能定位原 Codex 对话，已停止发送');
+      }
     } else {
-      // Start a fresh thread inside the target project (for Level 2 new chat OR first-time linking)
+      // Only the explicit project-level new chat action may reach this branch.
+      closeProjectsView();
       let startedInProject = false;
       if (projectName && aside) {
         const directBtn = Array.from(aside.querySelectorAll('button[aria-label]')).find((b) => {
@@ -1331,12 +1327,23 @@
       await new Promise((r) => setTimeout(r, 260));
       ({ tb, cc, scope } = findVisibleNativeComposer());
     }
+    const checkTarget = () => {
+      if (!newChat && (getActiveCodexThreadIdFromRouter() !== targetCodexId ||
+          !tb || findVisibleNativeComposer().tb !== tb || !tb.isConnected || !stillHere())) {
+        throw new Error('原对话或输入框已切换，已停止发送');
+      }
+    };
+    checkTarget();
     if (!tb || viewEl.contains(tb)) {
       try { await navigator.clipboard.writeText(clean); } catch {}
       showToast('已复制消息到剪贴板，按 ⌘V 粘贴发送');
       return { ok: false };
     }
 
+    const visibleText = () => tb.innerText.trim().replace(/\n+/g, '\n');
+    if (!newChat && visibleText() && visibleText() !== clean.replace(/\n+/g, '\n')) {
+      throw new Error('原生对话有未发送的草稿，请先处理草稿');
+    }
     if (cc && typeof cc.setText === 'function') {
       cc.setText(clean);
     } else {
@@ -1359,61 +1366,26 @@
 
     // Wait briefly for React to swap voice button -> active Send button, then submit!
     await new Promise((r) => setTimeout(r, 200));
-    const btnPool = scope ? Array.from(scope.querySelectorAll('button')) : Array.from(document.querySelectorAll('button'));
+    checkTarget();
+    if (!newChat && !visibleText()) throw new Error('原生输入框未接收消息，请稍后再试');
+    const btnPool = Array.from((scope || document).querySelectorAll('button'));
     const sendBtn = btnPool.find((b) => {
-      if (b.disabled || viewEl.contains(b) || aside?.contains(b)) return false;
+      if (b.disabled || !b.getClientRects().length || viewEl.contains(b) || aside?.contains(b)) return false;
       const lbl = (b.getAttribute('aria-label') || '').trim();
-      return lbl === '发送' || lbl === 'Send' || lbl === 'Send message' || lbl === 'Submit';
+      return ['发送', '发送消息', '提交', 'Send', 'Send message', 'Submit'].includes(lbl);
     });
     if (sendBtn) {
       sendBtn.click();
     } else if (cc && typeof cc.requestSubmitWhenReady === 'function') {
       cc.requestSubmitWhenReady();
+    } else if (!newChat) {
+      throw new Error('原生对话尚未就绪，请稍后再试');
     } else {
       tb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
     }
 
-    // Bind / update 1:1 thread link so future replies ALWAYS resume this exact single Codex thread
-    let boundCodexId = targetCodexId;
-    if (linkMeta && linkMeta.agyId) {
-      if (targetCodexId) {
-        rpc('recordThreadLink', {
-          agyId: linkMeta.agyId,
-          codexId: targetCodexId,
-          title: linkMeta.title || '',
-          dirPath: linkMeta.dirPath || '',
-          syncedAgyCount: linkMeta.agyMsgCount,
-        }).catch(() => {});
-      } else {
-        // Watch router for up to 10s to capture the newly allocated /local/<codexId>
-        (async () => {
-          for (let i = 0; i < 40; i++) {
-            await new Promise((r) => setTimeout(r, 250));
-            const cur = getActiveCodexThreadIdFromRouter();
-            if (cur && cur !== prevThreadId) {
-              boundCodexId = cur;
-              if (state.activeConv && state.activeConv.id === linkMeta.agyId) {
-                state.activeConv.primaryCodexId = cur;
-                state.activeConv.linked = true;
-              }
-              await rpc('recordThreadLink', {
-                agyId: linkMeta.agyId,
-                codexId: cur,
-                title: linkMeta.title || '',
-                dirPath: linkMeta.dirPath || '',
-                syncedAgyCount: linkMeta.agyMsgCount,
-              }).catch(() => {});
-              break;
-            }
-          }
-        })();
-      }
-    }
-
-    if (!keepViewOpen) {
-      showToast(targetCodexId ? `已在原对话继续发送（${projectName}）` : `已发送到 Codex 对话（项目：${projectName}）`);
-    }
-    return { ok: true, codexId: boundCodexId };
+    if (newChat) showToast(`已发送到 Codex 对话（项目：${projectName}）`);
+    return { ok: true };
   }
 
   // ------------------------------------------------------------------ Data Loading & Real-time Auto Refresh
@@ -1476,10 +1448,10 @@
       })
       .join('');
     if (pendingTurn) {
-      const alreadyLanded = list.some(
+      const alreadyLanded = !pendingTurn.local && list.some(
         (m, idx) => idx >= pendingTurn.baseMsgCount && m.role === 'user' && m.text.trim() === pendingTurn.text.trim()
       );
-      const replyLanded = list.some(
+      const replyLanded = !pendingTurn.local && list.some(
         (m, idx) => idx >= pendingTurn.baseMsgCount + 1 && m.role === 'assistant'
       );
       if (!alreadyLanded) {
@@ -1488,15 +1460,15 @@
       if (!replyLanded) {
         html += `<div class="cpb-pending-row">
           <span><span class="cpb-pending-dot"></span>正在原对话中由 Codex 回复，完成后自动呈现在下方…</span>
-          <button type="button" class="cpb-pill-btn" data-cpb-peek-native="1" style="height:26px;font-size:12px;">切到原生视图看过程</button>
+          ${pendingTurn.local ? '' : '<button type="button" class="cpb-pill-btn" data-cpb-peek-native="1" style="height:26px;font-size:12px;">切到原生视图看过程</button>'}
         </div>`;
       }
     }
     return html;
   }
 
-  function buildNativeComposerHtml({ inputId, projectName, projectDir, placeholder, draft = '', showTopTray = true }) {
-    const nc = readNativeComposerState();
+  function buildNativeComposerHtml({ inputId, projectName, projectDir, placeholder, draft = '', showTopTray = true, local = false }) {
+    const nc = local ? null : readNativeComposerState();
     const hasText = Boolean(String(draft || '').trim());
     const trayHtml = showTopTray
       ? `<div class="cpb-nc-tray">
@@ -1511,13 +1483,13 @@
         <div class="cpb-nc-bar">
           <div class="cpb-nc-left">
             <button type="button" class="cpb-nc-icon-btn" data-cpb-nc-add="1" title="添加参考文件">${SVG_PLUS}</button>
-            <button type="button" class="cpb-nc-perm-btn" data-cpb-nc-perm="1" title="更改权限">${escapeHtml(nc.permText)}</button>
+            ${local ? '<span class="cpb-nc-tray-item">Codex CLI · 默认配置</span>' : `<button type="button" class="cpb-nc-perm-btn" data-cpb-nc-perm="1" title="更改权限">${escapeHtml(nc.permText)}</button>`}
           </div>
           <div class="cpb-nc-right">
-            <button type="button" class="cpb-nc-model-btn" data-cpb-nc-model="1" title="切换模型与推理档位">
+            ${local ? '' : `<button type="button" class="cpb-nc-model-btn" data-cpb-nc-model="1" title="切换模型与推理档位">
               <span>${escapeHtml(nc.modelMain)}</span>${nc.modelEffort ? `<span class="cpb-nc-effort">${escapeHtml(nc.modelEffort)}</span>` : ''}
             </button>
-            <button type="button" class="cpb-nc-icon-btn" data-cpb-nc-mic="1" title="听写">${SVG_MIC}</button>
+            <button type="button" class="cpb-nc-icon-btn" data-cpb-nc-mic="1" title="听写">${SVG_MIC}</button>`}
             <button type="button" class="cpb-nc-action-btn" data-cpb-nc-action="1" data-mode="${hasText ? 'send' : 'voice'}" title="${hasText ? '发送到 Codex' : '开始语音 / 输入后发送'}">${hasText ? SVG_SEND : SVG_VOICE}</button>
           </div>
         </div>
@@ -1538,10 +1510,11 @@
     const syncActionVisual = () => {
       if (!input || !actionBtn) return;
       const hasText = Boolean(input.value.trim());
-      const nextMode = hasText ? 'send' : 'voice';
+      const nextMode = hasText || !micBtnEl ? 'send' : 'voice';
+      if (!micBtnEl) actionBtn.disabled = !hasText;
       if (actionBtn.getAttribute('data-mode') !== nextMode) {
         actionBtn.setAttribute('data-mode', nextMode);
-        actionBtn.innerHTML = hasText ? SVG_SEND : SVG_VOICE;
+        actionBtn.innerHTML = nextMode === 'send' ? SVG_SEND : SVG_VOICE;
         actionBtn.title = hasText ? '发送到 Codex' : '输入内容后发送';
       }
       input.style.height = 'auto';
@@ -1565,6 +1538,7 @@
       input.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && input.value.trim()) {
           e.preventDefault();
+          e.stopPropagation();
           onSubmit(input.value.trim());
         }
       });
@@ -1574,6 +1548,8 @@
       const val = (input?.value || '').trim();
       if (val) {
         onSubmit(val);
+      } else if (!micBtnEl) {
+        input?.focus();
       } else {
         const { voiceBtn } = findNativeComposerControls();
         if (voiceBtn) {
@@ -1627,6 +1603,8 @@
   }
 
   let pendingReplyTimer = 0;
+  let readerRequest = 0;
+  const sending = new Set();
   function clearPendingReplyWatch() {
     if (pendingReplyTimer) {
       clearInterval(pendingReplyTimer);
@@ -1643,19 +1621,26 @@
       state.activeConv = { source, id, title: '加载中…', messages: [], loading: true };
       render();
     }
+    const request = ++readerRequest;
     const data = await rpc('readConversation', { source, id });
-    if (state.level !== 'reader' || state.activeConv?.id !== id) return;
-    const prevLen = (state.activeConv?.messages || []).map((m) => m.text.length).join(',');
-    const nextLen = (data.messages || []).map((m) => m.text.length).join(',');
+    if (request !== readerRequest || state.level !== 'reader' || state.activeConv?.id !== id) return;
+    const prevPending = state.pendingTurn;
+    const prevTarget = state.activeConv?.primaryCodexId;
+    const prev = state.activeConv?.messages || [];
+    const changed = prev.length !== data.messages.length ||
+      prev.some((msg, i) => msg.text !== data.messages[i].text || msg.role !== data.messages[i].role);
     state.activeConv = { ...data, loading: false };
     // Clear optimistic pending indicator once the new Codex assistant reply lands in DB
-    if (state.pendingTurn && (data.messages || []).some((m, idx) => idx >= state.pendingTurn.baseMsgCount + 1 && m.role === 'assistant')) {
+    if (data.dispatchPlan?.mode === 'in_place') {
+      state.pendingTurn = data.pendingContinuation ? { ...data.pendingContinuation, local: true } : null;
+    } else if (state.pendingTurn && (data.messages || []).some((m, idx) =>
+      idx >= state.pendingTurn.baseMsgCount + 1 && m.origin === 'codex' && m.role === 'assistant')) {
       state.pendingTurn = null;
       clearPendingReplyWatch();
     }
-    if (!silent) {
+    if (!silent || prevTarget !== data.primaryCodexId) {
       render();
-    } else if (prevLen !== nextLen || !state.pendingTurn) {
+    } else if (changed || prevPending?.text !== state.pendingTurn?.text) {
       // Patch message list in-place so follow-up textarea never loses focus or cursor
       const shell = viewEl.querySelector('.cpb-reader-shell');
       const scrollEl = viewEl.querySelector('.cpb-scroll');
@@ -1988,7 +1973,7 @@
     };
     wireNativeComposer(viewEl.querySelector('[data-cpb-nc-root]'), {
       inputId: 'cpb-pd-composer',
-      onSubmit: (text) => dispatchToCodexChat(proj.name, text),
+      onSubmit: (text) => dispatchToCodexChat(proj.name, text, { newChat: true }),
       onAddFile: triggerAddFiles,
       onOpenFolder: () => rpc('openPath', { targetPath: proj.dirPath }).catch(() => {}),
     });
@@ -2099,6 +2084,7 @@
             projectName: proj.name,
             projectDir: proj.dirPath,
             placeholder: '随心输入',
+            local: conv.dispatchPlan?.mode === 'in_place',
             draft: prevFollow,
             showTopTray: true,
           })}
@@ -2131,9 +2117,9 @@
       if (cid) navigateToCodexThread(cid);
     });
     viewEl.querySelector('#cpb-r-copy')?.addEventListener('click', async () => {
-      if (!conv.continuationPrompt) return;
+      if (!state.activeConv?.continuationPrompt) return;
       try {
-        await navigator.clipboard.writeText(conv.continuationPrompt);
+        await navigator.clipboard.writeText(state.activeConv.continuationPrompt);
         showToast('已复制完整续聊上下文');
       } catch {}
     });
@@ -2141,63 +2127,83 @@
     wireNativeComposer(viewEl.querySelector('[data-cpb-nc-root]'), {
       inputId: 'cpb-followup-input',
       onSubmit: async (followUpText) => {
-        const inputEl = viewEl.querySelector('#cpb-followup-input');
-        if (inputEl) {
-          inputEl.value = '';
-          inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+        const sendKey = conv.primaryCodexId ? 'native' : `agy:${conv.id}`;
+        if (conv.loading || sending.has(sendKey) || state.pendingTurn) {
+          showToast('请等待当前对话加载或回复完成');
+          return;
         }
+        const stillHere = () => state.open && state.level === 'reader' &&
+          state.activeConv?.source === conv.source && state.activeConv?.id === conv.id;
+        sending.add(sendKey);
         try {
           const fresh = await rpc('readConversation', {
-            source: conv.source,
-            id: conv.id,
-            followUp: followUpText,
+            source: conv.source, id: conv.id, followUp: followUpText,
           });
-          const plan = fresh.dispatchPlan || {
-            mode: fresh.primaryCodexId ? 'resume' : 'create_and_link',
-            targetCodexId: fresh.primaryCodexId || '',
-            agyId: fresh.source === 'antigravity' ? fresh.id : '',
-            agyMsgCount: fresh.agyMsgCount || 0,
-            prompt: fresh.continuationPrompt || followUpText,
-          };
-
-          // Stay RIGHT INSIDE this conversation! Show user bubble + waiting indicator optimistically
-          state.activeConv = { ...fresh, loading: false };
-          state.pendingTurn = {
-            text: followUpText,
-            baseMsgCount: (fresh.messages || []).length,
-            startedAt: Date.now(),
-          };
+          if (!stillHere()) return;
+          const plan = fresh.dispatchPlan;
+          if (!plan || fresh.id !== conv.id || fresh.source !== conv.source ||
+              fresh.primaryCodexId !== conv.primaryCodexId || plan.mode !== conv.dispatchPlan?.mode) {
+            throw new Error('对话绑定已变化，请重新打开原对话');
+          }
+          const local = plan.mode === 'in_place';
+          if (!local && (plan.mode !== 'resume' || !plan.targetCodexId || plan.targetCodexId !== fresh.primaryCodexId)) {
+            throw new Error('无法确认原对话，已停止发送');
+          }
+          const inputEl = viewEl.querySelector('#cpb-followup-input');
+          if (inputEl?.value.trim() === followUpText) inputEl.value = '';
+          readerRequest++;
+          state.activeConv = fresh;
+          state.pendingTurn = { text: followUpText, baseMsgCount: fresh.messages.length, local };
           renderReader();
           const scrollEl = viewEl.querySelector('.cpb-scroll');
           if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
 
-          await dispatchToCodexChat(proj.name, plan.prompt, {
-            targetCodexId: plan.targetCodexId,
-            keepViewOpen: true,
-            linkMeta: plan.agyId
-              ? {
-                  agyId: plan.agyId,
-                  title: fresh.title,
-                  dirPath: proj.dirPath,
-                  agyMsgCount: plan.agyMsgCount,
-                }
-              : null,
-          });
+          if (local) {
+            await rpc('continueAntigravity', {
+              id: conv.id, dirPath: proj.dirPath, followUp: followUpText,
+            }, 16 * 60_000);
+            if (stillHere()) {
+              await loadConversationReader(conv.source, conv.id, { silent: true })
+                .catch(() => showToast('已保存回复，正在等待刷新'));
+            }
+            return;
+          }
 
-          // Fast poll every 1.5s until Codex reply lands in this exact unified conversation
+          await dispatchToCodexChat(proj.name, plan.prompt, { targetCodexId: plan.targetCodexId, stillHere });
+          if (plan.agyId) {
+            await rpc('recordThreadLink', {
+              agyId: plan.agyId, codexId: plan.targetCodexId, title: fresh.title,
+              dirPath: proj.dirPath, syncedAgyCount: plan.agyMsgCount,
+            }).catch(() => showToast('已提交，但未能更新同步进度'));
+          }
+          if (!stillHere()) return;
           clearPendingReplyWatch();
           const startedAt = Date.now();
           pendingReplyTimer = setInterval(() => {
-            if (!state.open || state.level !== 'reader' || Date.now() - startedAt > 180000) {
+            if (!stillHere() || Date.now() - startedAt > 180000) {
               clearPendingReplyWatch();
+              if (stillHere() && state.pendingTurn) {
+                state.pendingTurn = null;
+                renderReader();
+                showToast('暂未读到回复，请检查原生对话');
+              }
               return;
             }
             loadConversationReader(conv.source, conv.id, { silent: true }).catch(() => {});
           }, 1500);
         } catch (err) {
-          state.pendingTurn = null;
-          renderReader();
+          if (stillHere()) {
+            state.pendingTurn = null;
+            renderReader();
+            const input = viewEl.querySelector('#cpb-followup-input');
+            if (input && !input.value) {
+              input.value = followUpText;
+              input.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+          }
           showToast(`发送失败：${err.message}`);
+        } finally {
+          sending.delete(sendKey);
         }
       },
       onAddFile: async () => {

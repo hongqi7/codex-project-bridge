@@ -9,6 +9,7 @@ import {
   listProjectConversations,
   readUnifiedConversation,
 } from '../lib/cross-chat.mjs';
+import { continueAntigravity, pendingContinuation } from '../lib/continuations.mjs';
 import { linkThreads } from '../lib/thread-links.mjs';
 import { openPathInOS, pickFilesMacOS, pickFolderMacOS, revealInFinder } from '../lib/macos-picker.mjs';
 import { getDefaultPaths, normalizeDirPath } from '../lib/paths.mjs';
@@ -164,8 +165,11 @@ async function handleRpc(action, params = {}) {
           agyId: conv.source === 'antigravity' ? conv.id : '',
         }),
         dispatchPlan: buildSmartCodexPayload(conv, params.followUp || ''),
+        pendingContinuation: conv.source === 'antigravity' ? pendingContinuation(conv.id) : null,
       };
     }
+    case 'continueAntigravity':
+      return continueAntigravity(params);
     case 'recordThreadLink': {
       const entry = linkThreads({
         agyId: params.agyId,

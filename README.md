@@ -54,7 +54,9 @@ node scripts/install.mjs doctor
 
 ## Continuing a synced conversation
 
-Open **项目 → project → conversation** and type in the reader. To update an existing installation, run the install and doctor commands above from the updated checkout, then reopen Codex Workbench.
+Open a conversation from **项目** or **最近** to see the latest message. While you scroll through older messages, background updates preserve your reading position. Click the active entry in **最近** to return to the bottom. **切到原生视图** opens the linked Codex chat in the desktop interface.
+
+If your bridge daemon is already connected, it reloads changes to `daemon/client-inject.js` automatically. Keep your existing launch method for reader-only updates.
 
 For linked conversations the bridge temporarily saves a different native text draft in tab-scoped session storage. It sends only the project question and restores the draft after Codex clears the editor. If you switch threads or edit the native composer during the operation, use **取回原生草稿** in the original reader with an empty input to recover the text before closing the tab. Native attachments or embedded references must be handled in the native view to avoid sending them unintentionally.
 

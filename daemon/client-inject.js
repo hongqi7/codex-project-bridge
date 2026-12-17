@@ -2,7 +2,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '2.2.1';
+  const VERSION = '2.2.2';
   const GEN_ID = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   if (typeof window.__codexBridgeCleanup === 'function') {
     try { window.__codexBridgeCleanup(); } catch {}
@@ -1295,7 +1295,10 @@
 
   function openRecentConversation(row) {
     if (state.open && state.level === 'reader' && state.activeConv?.source === row.source &&
-        state.activeConv.id === row.id) return;
+        state.activeConv.id === row.id) {
+      scrollReaderToLatest();
+      return;
+    }
     state.open = true;
     state.activeDir = row.dirPath;
     state.editingInst = false;
@@ -1307,7 +1310,7 @@
     viewEl.setAttribute('data-open', 'true');
     // The project list resolves legacy links before we read a paired conversation.
     const detail = loadProjectDetail(row.dirPath, { silent: true }).catch(() => {});
-    loadConversationReader(row.source, row.id, { fromRecent: true, ready: row.linkedCodexIds.length ? detail : null })
+    loadConversationReader(row.source, row.id, { ready: row.linkedCodexIds.length ? detail : null })
       .catch((err) => showToast(err.message));
   }
 
@@ -1896,7 +1899,16 @@
   }
   onCleanup(clearPendingReplyWatch);
 
-  async function loadConversationReader(source, id, { silent = false, fromRecent = false, ready = null } = {}) {
+  function scrollReaderToLatest() {
+    const scroll = viewEl.querySelector('.cpb-reader-shell')?.parentElement;
+    if (scroll) scroll.scrollTop = scroll.scrollHeight;
+  }
+
+  function nearReaderBottom(scroll) {
+    return scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 100;
+  }
+
+  async function loadConversationReader(source, id, { silent = false, ready = null } = {}) {
     if (!silent) {
       clearPendingReplyWatch();
       state.pendingTurn = null;
@@ -1923,17 +1935,12 @@
       clearPendingReplyWatch();
     }
     if (!silent || prevTarget !== data.primaryCodexId) {
-      render();
-      if (fromRecent) {
-        const scroll = viewEl.querySelector('.cpb-scroll');
-        if (scroll) scroll.scrollTop = scroll.scrollHeight;
-      }
+      if (state.open) renderReader({ showLatest: !silent });
     } else if (changed || prevPending?.text !== state.pendingTurn?.text) {
       // Patch message list in-place so follow-up textarea never loses focus or cursor
       const shell = viewEl.querySelector('.cpb-reader-shell');
-      const scrollEl = viewEl.querySelector('.cpb-scroll');
       if (shell) {
-        const nearBottom = scrollEl ? scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 100 : false;
+        const nearBottom = nearReaderBottom(shell.parentElement);
         const isAgy = data.source === 'antigravity';
         shell.innerHTML = renderMessageBubblesHtml(data.messages || [], isAgy, state.pendingTurn);
         shell.querySelector('[data-cpb-peek-native]')?.addEventListener('click', () => {
@@ -1941,7 +1948,7 @@
           closeProjectsView();
           if (cid) navigateToCodexThread(cid);
         });
-        if (scrollEl && nearBottom) scrollEl.scrollTop = scrollEl.scrollHeight;
+        if (nearBottom) scrollReaderToLatest();
       } else {
         render();
       }
@@ -2338,7 +2345,11 @@
     });
   }
 
-  function renderReader() {
+  function renderReader({ showLatest = false } = {}) {
+    // Rebuilding the reader replaces its scroll container. Keep the reading
+    // position on background updates, even if the native binding changes.
+    const previous = viewEl.querySelector('.cpb-reader-shell')?.parentElement;
+    const readingTop = !showLatest && previous && !nearReaderBottom(previous) ? previous.scrollTop : null;
     updateRecentSelection();
     const proj = getActiveProject();
     const conv = state.activeConv || { source: 'antigravity', title: '', messages: [] };
@@ -2450,9 +2461,7 @@
           readerRequest++;
           state.activeConv = fresh;
           state.pendingTurn = { text: followUpText, baseMsgCount: fresh.messages.length, local };
-          renderReader();
-          const scrollEl = viewEl.querySelector('.cpb-scroll');
-          if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
+          renderReader({ showLatest: true });
 
           if (local) {
             const turn = rpc('continueAntigravity', {
@@ -2515,6 +2524,12 @@
       },
       onOpenFolder: () => rpc('openPath', { targetPath: proj.dirPath }).catch(() => {}),
     });
+
+    // Size the composer before positioning the last message above it.
+    if (!conv.loading) {
+      if (readingTop === null) scrollReaderToLatest();
+      else viewEl.querySelector('.cpb-scroll').scrollTop = readingTop;
+    }
   }
 
   // ------------------------------------------------------------------ Keyboard & Observer Lifecycle

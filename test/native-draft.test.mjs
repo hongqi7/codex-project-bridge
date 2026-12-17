@@ -14,13 +14,13 @@ const executablePath = [chromium?.executablePath(), '/usr/bin/chromium', '/Appli
   .find((file) => file && fs.existsSync(file));
 const script = fileURLToPath(new URL('../daemon/client-inject.js', import.meta.url));
 
-test('linked conversation composer', {
+test('injected conversation reader', {
   skip: !chromium || !executablePath ? 'requires Playwright and Chromium' : false,
 }, async (t) => {
   const browser = await chromium.launch({ executablePath });
   t.after(() => browser.close());
 
-  async function openReader(t, options = {}) {
+  async function mountBridge(t, options = {}) {
     const page = await browser.newPage();
     t.after(() => page.close());
     page.setDefaultTimeout(5000);
@@ -71,22 +71,68 @@ test('linked conversation composer', {
         setTimeout(() => controller.setText(''), 100);
       };
       const row = { source: 'antigravity', id: 'agy', dirPath: '/project', title: '反重力改造', projectName: '项目一', linkedCodexIds: ['paired'] };
+      window.messages = Array.from({ length: options.messageCount || 0 }, (_, i) => ({
+        role: 'assistant', text: '历史消息 ' + i, origin: 'codex',
+      }));
       window.__codexBridgeSend = (raw) => {
         const { id, action, params } = JSON.parse(raw);
         const data = {
+          listProjects: { projects: [{ name: row.projectName, dirPath: row.dirPath }] },
           listRecentConversations: { conversations: [row], nativeTimes: {} },
           listConversations: { conversations: [row] },
           readContext: { files: [] },
           readConversation: {
-            ...row, linked: true, primaryCodexId: 'paired', messages: [],
+            ...row, linked: true, primaryCodexId: 'paired', messages: window.messages,
             dispatchPlan: { mode: 'resume', targetCodexId: 'paired', agyId: row.id, prompt: params.followUp },
           },
         }[action];
         if (action === 'recordThreadLink') window.links++;
-        window.__codexBridgeDeliver({ id, ok: true, data });
+        window.__codexBridgeDeliver(JSON.stringify({ id, ok: true, data }));
       };
     }, options);
     await page.addScriptTag({ path: script });
+    return page;
+  }
+
+  await t.test('project and recent entries open at the latest message while refresh respects scrolling', async (t) => {
+    const page = await mountBridge(t, { messageCount: 80 });
+    const recent = '[data-cpb-recent="agy"]';
+    const scroll = page.locator('.cpb-reader-shell').locator('..');
+    const atEnd = () => scroll.evaluate((el) =>
+      el.scrollHeight > el.clientHeight && el.scrollHeight - el.clientHeight - el.scrollTop < 2);
+    const refresh = async (text) => {
+      await page.evaluate((text) => {
+        window.messages.push({ role: 'assistant', text, origin: 'codex' });
+        window.dispatchEvent(new Event('focus'));
+      }, text);
+      await page.getByText(text, { exact: true }).waitFor({ state: 'attached' });
+    };
+
+    await page.click('#cpb-sidebar-proj-btn');
+    await page.click('[data-cpb-open-dir]');
+    await page.click('[data-cpb-conv-id="agy"]');
+    await page.waitForSelector('#cpb-r-native');
+    assert.ok(await atEnd(), 'opening from project detail');
+    await refresh('底部新消息');
+    assert.ok(await atEnd(), 'follow incoming replies at the bottom');
+
+    await scroll.evaluate((el) => { el.scrollTop = 200; });
+    await refresh('翻阅历史时的新消息');
+    assert.equal(await scroll.evaluate((el) => el.scrollTop), 200);
+    await page.fill('#cpb-followup-input', '保留这份草稿');
+    await page.click(recent);
+    assert.ok(await atEnd(), 'clicking the active recent goes to the end');
+    assert.equal(await page.inputValue('#cpb-followup-input'), '保留这份草稿');
+
+    await page.click('#cpb-r-detail');
+    await page.click(recent);
+    await page.waitForSelector('#cpb-r-native');
+    assert.ok(await atEnd(), 'reopening from Recents');
+    assert.deepEqual(await page.evaluate(() => window.sent), []);
+  });
+
+  async function openReader(t, options) {
+    const page = await mountBridge(t, options);
     await page.click('[data-cpb-recent="agy"]');
     await page.waitForSelector('#cpb-r-native');
     await page.fill('#cpb-followup-input', '新问题');

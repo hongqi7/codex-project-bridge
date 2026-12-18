@@ -28,7 +28,7 @@ test('injected conversation reader', {
       contentType: 'text/html; charset=utf-8',
       body: `<aside style="width:240px"><button onclick="window.news++">新聊天</button>
         <section><h2>最近</h2><div data-sidebar-archive-thread-id="paired">
-          <button data-interactive-row-button="true" onclick="window.rowClicks++">Native</button>
+          <button onclick="window.rowClicks++"><span data-thread-title>Native</span></button>
         </div></section></aside>
         <main><form><div><div class="ProseMirror" contenteditable="true" style="height:60px">我的草稿</div></div>
         <button type="button" aria-label="移除附件">附件</button>
@@ -171,7 +171,10 @@ test('injected conversation reader', {
     const page = await mountBridge(t);
     await openProject(page);
     await page.evaluate(() => document.querySelector('aside button[onclick]').remove());
+    const action = page.locator('.cpb-nc-action-btn');
+    assert.equal(await action.getAttribute('data-cpb-nc-action'), 'voice');
     await page.fill('#cpb-pd-composer','未发');
+    assert.equal(await action.getAttribute('data-cpb-nc-action'), 'send');
     await page.press('#cpb-pd-composer','Enter');
     await page.getByText(/没有可用的新聊天按钮/).waitFor();
     assert.equal(await page.inputValue('#cpb-pd-composer'),'未发');
@@ -252,6 +255,8 @@ test('injected conversation reader', {
     const label = '[data-cpb-conv-id="solo"] .cpb-chat-title';
     assert.equal(await page.textContent(label),'侧栏名称');
     await page.fill('#cpb-pd-composer','未发送的文字');
+    await page.click('[data-cpb-filter="all"]');
+    assert.equal(await page.inputValue('#cpb-pd-composer'),'未发送的文字');
     await page.evaluate(() => { document.querySelector('[data-marquee-content]').firstChild.data='重命名后'; });
     await page.waitForFunction(sel => document.querySelector(sel)?.textContent === '重命名后', label);
     assert.equal(await page.inputValue('#cpb-pd-composer'),'未发送的文字');
@@ -437,6 +442,7 @@ test('injected conversation reader', {
     });
     await page.click('[data-cpb-recent="agy"]');
     await page.waitForSelector('.cpb-peer-history strong');
+    assert.equal(await page.locator('.cpb-peer-history').first().evaluate(el => el.translate), false);
     assert.deepEqual(await page.locator('[data-content-search-turn-key] > *').evaluateAll(
       els=>els.map(el=>el.querySelector('.cpb-peer-question')?.textContent || el.textContent)),
       ['earlier','original','later']);
@@ -507,9 +513,12 @@ test('injected conversation reader', {
 
   await t.test('without a router the exact native sidebar button can still open the linked chat', async (t) => {
     const page = await mountBridge(t, { noRouter: true });
+    await page.evaluate(() => document.querySelector('[data-sidebar-archive-thread-id="paired"]').insertAdjacentHTML(
+      'afterbegin', '<button aria-label="归档聊天" onclick="window.archived=true"></button>'));
     await openProject(page);
     await page.click('[data-cpb-conv-id="agy"]');
     assert.equal(await page.getAttribute('#cpb-projects-view', 'data-open'), 'false');
+    assert.equal(await page.evaluate(() => Boolean(window.archived)), false);
     assert.deepEqual(await page.evaluate(() => [window.rowClicks, window.news, window.sent]), [1, 0, 0]);
   });
 

@@ -155,6 +155,8 @@
     return m ? m[1] : '';
   }
 
+  const threadButton = 'button:is([data-app-action-sidebar-thread-row], [data-thread-title], :has([data-thread-title]))';
+
   // Navigating to an existing chat must not depend on an active or empty
   // composer. Codex owns the entire conversation, including in-progress turns.
   async function navigateToCodexThread(id) {
@@ -173,7 +175,7 @@
       } catch { return false; }
     }
     const row = findSidebarAside()?.querySelector(
-      `[data-sidebar-archive-thread-id="${id}"] button[data-interactive-row-button="true"], a[href="/local/${id}"]`
+      `[data-sidebar-archive-thread-id="${id}"] ${threadButton}, a[href="/local/${id}"]`
     );
     if (!row || row.matches(':disabled,[aria-disabled="true"]')) return false;
     row.click();
@@ -943,7 +945,7 @@
     .cpb-nc-action-btn:hover {
       filter: brightness(1.06);
     }
-    .cpb-nc-action-btn[data-mode="send"] {
+    .cpb-nc-action-btn[data-cpb-nc-action="send"] {
       background: var(--cpb-btn-dark-bg);
       color: var(--cpb-btn-dark-fg);
     }
@@ -1992,7 +1994,7 @@
   // Clicking any OTHER sidebar item closes our projects overlay seamlessly
   const onDocClick = (e) => {
     if (!e.isTrusted && startingChat) return;
-    if (!e.isTrusted && e.target.closest?.('[data-sidebar-archive-thread-id] button:not([data-interactive-row-button])')) return;
+    if (!e.isTrusted && e.target.closest?.(`[data-sidebar-archive-thread-id] button:not(${threadButton})`)) return;
     const aside = findSidebarAside();
     if (!aside) return;
     if (aside.contains(e.target) && !e.target.closest('#cpb-sidebar-proj-btn, [data-cpb-item]')) {
@@ -2321,7 +2323,7 @@
               <span>${escapeHtml(nc.modelMain)}</span>${nc.modelEffort ? `<span class="cpb-nc-effort">${escapeHtml(nc.modelEffort)}</span>` : ''}
             </button>
             <button type="button" class="cpb-nc-icon-btn" data-cpb-nc-mic="1" title="听写">${SVG_MIC}</button>
-            <button type="button" class="cpb-nc-action-btn" data-cpb-nc-action="1" data-mode="${hasPayload ? 'send' : 'voice'}" title="${hasPayload ? '发送到 Codex' : '开始语音 / 输入或粘贴图片后发送'}">${hasPayload ? SVG_SEND : SVG_VOICE}</button>
+            <button type="button" class="cpb-nc-action-btn" data-cpb-nc-action="${hasPayload ? 'send' : 'voice'}" title="${hasPayload ? '发送到 Codex' : '开始语音 / 输入或粘贴图片后发送'}">${hasPayload ? SVG_SEND : SVG_VOICE}</button>
           </div>
         </div>
       </div>
@@ -2407,8 +2409,8 @@
       const hasPayload = Boolean(input.value.trim()) || getStaged().length > 0;
       const nextMode = hasPayload ? 'send' : 'voice';
       actionBtn.disabled = false;
-      if (actionBtn.getAttribute('data-mode') !== nextMode) {
-        actionBtn.setAttribute('data-mode', nextMode);
+      if (actionBtn.getAttribute('data-cpb-nc-action') !== nextMode) {
+        actionBtn.setAttribute('data-cpb-nc-action', nextMode);
         actionBtn.innerHTML = nextMode === 'send' ? SVG_SEND : SVG_VOICE;
         actionBtn.title = hasPayload ? '发送到 Codex' : '开始语音 / 输入或粘贴图片后发送';
       }
@@ -2884,7 +2886,7 @@
       : `<div class="cpb-muted-note">为这个项目设置定期自动执行的任务。</div>`;
 
     const previousComposer = viewEl.querySelector('#cpb-pd-composer');
-    const prevDraft = previousComposer?.dataset.projectDir === proj.dirPath ? previousComposer.value : '';
+    const prevDraft = previousComposer?.cpbProjectDir === proj.dirPath ? previousComposer.value : '';
 
     viewEl.innerHTML = `
       <div class="cpb-topbar">
@@ -2998,7 +3000,7 @@
       renderDetail();
     });
 
-    viewEl.querySelector('#cpb-pd-composer').dataset.projectDir = proj.dirPath;
+    viewEl.querySelector('#cpb-pd-composer').cpbProjectDir = proj.dirPath;
     const triggerAddFiles = async () => {
       if (state.editingInst) return showToast('请先保存或取消项目指令编辑');
       try {
@@ -3283,7 +3285,7 @@
   function peerBlock(turns, sourceName) {
     const box = document.createElement('div');
     box.className = 'cpb-peer-history';
-    box.setAttribute('data-ag-i18n-ignore','1');
+    box.translate = false;
     const add = (parent, tag, text) => {
       const node = document.createElement(tag);
       if (text != null) node.textContent = text;
